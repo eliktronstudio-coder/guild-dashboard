@@ -545,13 +545,25 @@ export function renderDraft(d) {
         ? "не указан"
         : "×" +
           Number(weight).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
-    const created = d.savedAt
-      ? new Intl.DateTimeFormat("ru-RU", {
-          dateStyle: "short",
-          timeStyle: "short",
-          timeZone: "Europe/Moscow",
-        }).format(new Date(d.savedAt)) + " (МСК)"
-      : "не указана";
+    const sourceTimestamp = d.startsAt ?? d.publication?.activity.startsAt;
+    // Legacy drafts stored the source message's UTC time without its trailing Z.
+    const sourceDate = sourceTimestamp
+      ? new Date(
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(
+            sourceTimestamp,
+          )
+            ? sourceTimestamp + "Z"
+            : sourceTimestamp,
+        )
+      : null;
+    const created =
+      sourceDate && Number.isFinite(sourceDate.getTime())
+        ? new Intl.DateTimeFormat("ru-RU", {
+            dateStyle: "short",
+            timeStyle: "short",
+            timeZone: "Europe/Moscow",
+          }).format(sourceDate) + " (МСК)"
+        : "не указана";
     return {
       content: `Активность сохранена: ${d.event.url}\nНазвание: ${d.publication?.activity.title ?? d.activity?.name ?? "не указано"}\nКоэффициент: ${coefficient}\nДата создания: ${created}\n${d.rosterOnly ? "Состав сохранён без дропа. Дроп можно добавить позже в карточке активности.\n" : ""}${d.nicknameMemoryFailed ? "Память ников временно недоступна." : "Подтверждённые ники добавлены в память бота."}`,
       components: [],

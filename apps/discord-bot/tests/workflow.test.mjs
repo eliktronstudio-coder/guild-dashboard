@@ -1120,14 +1120,28 @@ test("fourth coefficient row uses site default, accepts a comma override and sub
   assert.equal(saved.coefficientWeight, 50);
 });
 
-test("saved creation date uses Moscow rather than the host or Yekaterinburg timezone", () => {
+test("saved summary shows screenshot submission time in Moscow even when published days later", () => {
   const rendered = renderDraft({
     event: { url: "https://xd-guild.ru/events/test" },
     publication: { activity: { title: "Рейд", coefficient: "1.00" } },
-    savedAt: "2026-11-19T21:30:00Z",
+    startsAt: "2026-11-19T21:30:00",
+    savedAt: "2026-11-28T10:00:00Z",
   });
   assert.match(rendered.content, /20\.11\.2026, 00:30 \(МСК\)/);
   assert.doesNotMatch(rendered.content, /Екатеринбург/);
+  assert.doesNotMatch(rendered.content, /28\.11\.2026/);
+  const fromPublication = renderDraft({
+    event: { url: "https://xd-guild.ru/events/test" },
+    publication: {
+      activity: {
+        title: "Рейд",
+        coefficient: "1.00",
+        startsAt: "2026-11-19T21:30:00Z",
+      },
+    },
+    savedAt: "2026-11-28T10:00:00Z",
+  });
+  assert.match(fromPublication.content, /20\.11\.2026, 00:30 \(МСК\)/);
 });
 
 test("activity membership actions add a missing registered player and remove confirmed players and guests from publication", async () => {
