@@ -1554,3 +1554,63 @@ test("participants share metadata, publication and memory audit without changing
   assert.equal(calls.length, 1);
   assert.match(repeated.replyPayload.content, /Активность сохранена/);
 });
+
+test("an old deleted public draft offers a source-message restart without recognition or publishing", async () => {
+  let work = 0;
+  const flow = new ImportWorkflow({
+    store: {
+      get: () => {
+        throw Error("DRAFT_EXPIRED");
+      },
+    },
+    site: async () => {
+      work++;
+    },
+    ocr: async () => {
+      work++;
+    },
+  });
+  const input = interaction("deleted", "images");
+  input.message = { reference: { messageId: "123456789012345678" } };
+  await flow.handle(input);
+  assert.match(input.replyPayload.content, /уже удалён/);
+  assert.equal(
+    input.replyPayload.components[0].components[0].custom_id,
+    "xdstart:123456789012345678",
+  );
+  assert.equal(work, 0);
+});
+
+test("review navigation is clickable before metadata selection and explains all required fields", async () => {
+  const draft = {
+    id: "parameters",
+    owner: "creator",
+    context: { server: "guild", channel: "channel" },
+    step: "choose",
+    analyzed: true,
+    catalog: {
+      activities: [{ id: "a", name: "Рейд", weight: 100 }],
+      members: [],
+      drops: [],
+    },
+    roster: { members: [], guests: [], unresolved: [] },
+    loot: { items: [], unresolved: [] },
+  };
+  const controls = renderDraft(draft).components.flatMap(
+    (row) => row.components,
+  );
+  const next = controls.find((c) => c.custom_id === "xd:parameters:images");
+  assert.equal(next.disabled, false);
+  const flow = new ImportWorkflow({
+    store: {
+      get: () => structuredClone(draft),
+      put: () => {
+        throw Error("must not save incomplete metadata");
+      },
+    },
+  });
+  const input = interaction("parameters", "images");
+  await flow.handle(input);
+  assert.match(input.errorPayload.content, /три поля/);
+  assert.match(input.errorPayload.content, /Прайм/);
+});
