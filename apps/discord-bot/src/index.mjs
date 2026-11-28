@@ -29,7 +29,7 @@ const flow = new ImportWorkflow({
   fetchMessage: async (context, id) => {
     const channel = await client.channels.fetch(context.channel);
     if (!allowed(channel)) throw Error("DISCORD_CHANNEL_FORBIDDEN");
-    return channel.messages.fetch(id);
+    return channel.messages.fetch({ message: id, force: true });
   },
 });
 let client = null,
@@ -195,16 +195,20 @@ async function connect(config) {
             flags: 64,
           });
         await interaction.deferReply({ flags: 64 });
-        const message = await interaction.channel.messages.fetch(id);
+        const message = await interaction.channel.messages.fetch({
+          message: id,
+          force: true,
+        });
         await flow.start(interaction, message);
       } else if (
         interaction.isButton() &&
         interaction.customId.startsWith("xdstart:")
       ) {
         await interaction.deferReply({ flags: 64 });
-        const message = await interaction.channel.messages.fetch(
-          interaction.customId.split(":")[1],
-        );
+        const message = await interaction.channel.messages.fetch({
+          message: interaction.customId.split(":")[1],
+          force: true,
+        });
         await flow.start(interaction, message);
       } else if (
         (interaction.isButton() ||
