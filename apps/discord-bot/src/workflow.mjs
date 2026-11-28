@@ -228,7 +228,7 @@ function controls(d) {
           id("images"),
           d.analyzed ? "К проверке состава и дропа" : "Далее: скриншоты",
           1,
-          !d.activity || !d.mode || !d.source,
+          false,
         ),
       ),
     ];
@@ -1133,7 +1133,7 @@ export class ImportWorkflow {
           !["raid", "pvp"].includes(d.mode) ||
           !["prime", "mini_rb"].includes(d.source)
         )
-          throw Error("INVALID_INPUT");
+          throw Error("ACTIVITY_PARAMETERS_REQUIRED");
         d.automaticNeedsChoice = false;
         d.step = d.analyzed ? "review" : "images";
       } else if (action === "backchoose") d.step = "choose";
@@ -1656,7 +1656,25 @@ export class ImportWorkflow {
       this.store.put(d);
       await interaction.editReply(renderDraft(d));
     } catch (e) {
-      const payload = { content: safeError(e), flags: 64 };
+      const sourceMessage = interaction.message?.reference?.messageId;
+      const payload = {
+        content: safeError(e),
+        flags: 64,
+        ...(e.message === "DRAFT_EXPIRED" &&
+        /^\d{17,22}$/.test(sourceMessage ?? "")
+          ? {
+              components: [
+                row(
+                  button(
+                    `xdstart:${sourceMessage}`,
+                    "Начать разбор по исходным скринам",
+                    1,
+                  ),
+                ),
+              ],
+            }
+          : {}),
+      };
       if (interaction.deferred || interaction.replied) {
         if (acquired)
           try {
