@@ -29,9 +29,6 @@ export function draftStore(directory) {
   `);
   return {
     claimAutomaticMessage(scope, message) {
-      db.prepare("DELETE FROM automatic_messages WHERE created<?").run(
-        Date.now() - 30 * 86400000,
-      );
       return (
         db
           .prepare("INSERT OR IGNORE INTO automatic_messages VALUES(?,?,?)")
@@ -265,11 +262,7 @@ export function draftStore(directory) {
       return JSON.parse(row.payload);
     },
     put(draft) {
-      // Unfinished imports remain available until saved, including historical batches.
-      // Saved activities already live on the website; retain their local summary for 30 days.
-      db.prepare(
-        "DELETE FROM drafts WHERE updated<? AND json_extract(payload,'$.event.event_id') IS NOT NULL",
-      ).run(Date.now() - 30 * 86400000);
+      // Keep every draft and saved summary; only explicit actions may replace them.
       db.prepare(
         "INSERT INTO drafts VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated",
       ).run(draft.id, JSON.stringify(draft), Date.now());
