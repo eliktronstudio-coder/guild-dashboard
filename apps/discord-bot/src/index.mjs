@@ -7,6 +7,7 @@ import {
   ApplicationCommandOptionType,
   PermissionFlagsBits,
 } from "discord.js";
+import { sharedReviewInteraction } from "./shared-review-interaction.mjs";
 import { automaticRenames } from "./renames.mjs";
 import { automaticImports } from "./automatic.mjs";
 import { createVisionRecognizer } from "./vision.mjs";
@@ -204,19 +205,19 @@ async function connect(config) {
         interaction.isButton() &&
         interaction.customId.startsWith("xdstart:")
       ) {
-        await interaction.deferReply({ flags: 64 });
+        await interaction.deferUpdate();
         const message = await interaction.channel.messages.fetch({
           message: interaction.customId.split(":")[1],
           force: true,
         });
-        await flow.start(interaction, message);
+        await flow.start(sharedReviewInteraction(interaction), message);
       } else if (
         (interaction.isButton() ||
           interaction.isStringSelectMenu() ||
           interaction.isModalSubmit()) &&
         interaction.customId.startsWith("xd:")
       )
-        await flow.handle(interaction);
+        await flow.handle(sharedReviewInteraction(interaction));
     } catch {
       const content =
         "Не удалось прочитать сообщение. Проверьте канал, историю сообщений и доступ бота.";

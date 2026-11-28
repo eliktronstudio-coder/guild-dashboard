@@ -679,7 +679,7 @@ export class ImportWorkflow {
     });
     this.locks = new Set();
   }
-  async start(interaction, message, { automatic = false } = {}) {
+  async start(interaction, message, { automatic = false, draftId } = {}) {
     if (!interaction.deferred) await interaction.deferReply({ flags: 64 });
     try {
       const context = contextFor(message, interaction.user.id),
@@ -694,7 +694,7 @@ export class ImportWorkflow {
       if (attachments.some((a) => a.size > 12 * 1024 * 1024))
         throw Error("IMAGE_TOO_LARGE");
       const d = {
-        id: randomUUID(),
+        id: draftId ?? randomUUID(),
         request: randomUUID(),
         owner: interaction.user.id,
         context,
@@ -703,6 +703,11 @@ export class ImportWorkflow {
         content: "",
         screensOnly: true,
         automaticNeedsChoice: automatic,
+        recognitionNotices: draftId
+          ? [
+              "Старый разбор был удалён. Исходные скрины подхвачены в этом же сообщении; выберите параметры и распознайте их заново. Удалённые ручные правки недоступны.",
+            ]
+          : [],
         processedImages: {},
         lootImageResults: {},
         attachments: attachments.map((a) => ({
@@ -733,7 +738,39 @@ export class ImportWorkflow {
     let d,
       acquired = false;
     try {
-      d = this.store.get(id);
+      try {
+        d = this.store.get(id);
+      } catch (error) {
+        const reference = interaction.message?.reference?.messageId;
+        const server = interaction.guildId ?? interaction.message?.guildId;
+        const channel = interaction.channelId ?? interaction.message?.channelId;
+        if (
+          error.message !== "DRAFT_EXPIRED" ||
+          !this.fetchMessage ||
+          !/^\d{17,22}$/.test(reference ?? "") ||
+          !server ||
+          !channel
+        )
+          throw error;
+        if (this.locks.has(id))
+          return interaction.reply({
+            content: "Восстанавливаю этот разбор. Дождитесь завершения.",
+            flags: 64,
+          });
+        this.locks.add(id);
+        acquired = true;
+        if (!interaction.deferred && !interaction.replied)
+          await interaction.deferUpdate();
+        await interaction.editReply({
+          content: "Восстанавливаю разбор по исходным скринам…",
+          components: [],
+        });
+        const source = await this.fetchMessage(
+          { server, channel, user: interaction.user.id },
+          reference,
+        );
+        return await this.start(interaction, source, { draftId: id });
+      }
       if (
         (interaction.guildId && interaction.guildId !== d.context?.server) ||
         (interaction.channelId && interaction.channelId !== d.context?.channel)
