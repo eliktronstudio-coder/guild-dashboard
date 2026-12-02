@@ -597,7 +597,7 @@ test("unlimited daily mode accepts a twenty-fifth request and still enforces the
   }
 });
 
-test("whole-image recognition auto-adds a clear similar name while actual model uncertainty and competing names stay pending", async () => {
+test("whole-image recognition auto-adds a clear similar name and resolves an isolated full exact name even with model uncertainty", async () => {
   const values = [
     {
       slot: 0,
@@ -640,9 +640,10 @@ test("whole-image recognition auto-adds a clear similar name while actual model 
     const r = recognizeIndependentRoster(result.words, names);
     assert.deepEqual(
       r.members.map((m) => m.nickname),
-      ["Potatooo"],
+      ["Potatooo", "UncertainPlayer"],
     );
-    assert.deepEqual(r.unresolved, ["Cartel", "UncertainPlayer"]);
+    assert.deepEqual(r.unresolved, ["Cartel"]);
+    assert.equal(r.readings[2].status, "точно");
     assert.equal(result.words[2].uncertain, true);
     assert.equal(result.words[2].confidence, 30);
   } finally {

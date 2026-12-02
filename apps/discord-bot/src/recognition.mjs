@@ -91,6 +91,23 @@ export function independentReadings(words) {
 function exactMember(name, members) {
   return registeredMatch(name, members);
 }
+// A model uncertainty flag describes the pixels. A complete literal match can
+// still identify an isolated registry member, even when GPT assigned 30/100.
+function exactReadingMember(reading, members, suggestions) {
+  const match = registeredMatch(reading.visible, members);
+  if (!match || !reading.unbiased || reading.truncated) return null;
+  if (!reading.uncertain && reading.confidence >= 70) return match;
+  if (
+    reading.engine !== "gpt" ||
+    !reading.verifiedCell ||
+    !reading.uncertain ||
+    nicknameSkeleton(reading.visible).length < 3 ||
+    suggestions.some((other) => other.id !== match.id && other.matchCost <= 1.4)
+  )
+    return null;
+  return match;
+}
+
 // Only a clear raid-cell reading with a strong, isolated registry candidate
 // can be accepted automatically. Keep the original image text for review.
 export function automaticSimilarMember(reading, members) {
@@ -138,14 +155,13 @@ export function recognizeIndependentRoster(
     const memory = recall(reading) ?? {};
     let name = null,
       member = null;
-    const registered = registeredMatch(reading.visible, members);
-    if (
-      registered &&
-      !reading.truncated &&
-      !reading.uncertain &&
-      reading.confidence >= 70 &&
-      reading.unbiased
-    ) {
+    reading.suggestions = nicknameSuggestions(reading.visible, members);
+    const registered = exactReadingMember(
+      reading,
+      members,
+      reading.suggestions,
+    );
+    if (registered) {
       member = registered;
       name = member.nickname;
       reading.origin = "registry";
@@ -186,17 +202,13 @@ export function recognizeIndependentRoster(
         reading.origin = "read-from-image";
       }
     }
-    reading.suggestions = nicknameSuggestions(reading.visible, members).slice(
-      0,
-      3,
-    );
     reading.status =
       reading.origin === "automatic-similar"
         ? "автосопоставлено"
-        : reading.truncated || reading.uncertain
-          ? "ручная проверка"
-          : member
-            ? "точно"
+        : member
+          ? "точно"
+          : reading.truncated || reading.uncertain
+            ? "ручная проверка"
             : reading.suggestions.length
               ? "похожие"
               : "не найден";
@@ -226,6 +238,33 @@ export function recognizeIndependentRoster(
     readings,
     detectedSlots: readings.filter((r) => r.verifiedCell).length,
   };
+}
+// Reconcile only unresolved keyed rows when reopening an existing review.
+export function refreshExactRoster(draft) {
+  const { roster } = draft;
+  for (const reading of roster.readings ?? []) {
+    if (!reading.pending || reading.ignored) continue;
+    const index = roster.unresolvedKeys?.indexOf(reading.key) ?? -1;
+    if (index < 0) continue;
+    const members = draft.catalog.members;
+    const member = exactReadingMember(
+      reading,
+      members,
+      nicknameSuggestions(reading.visible, members),
+    );
+    if (!member) continue;
+    if (!roster.members.some((m) => m.id === member.id))
+      roster.members.push(member);
+    Object.assign(reading, {
+      memberId: member.id,
+      name: member.nickname,
+      pending: false,
+      origin: "registry",
+      status: "точно",
+    });
+    roster.unresolved.splice(index, 1);
+    roster.unresolvedKeys.splice(index, 1);
+  }
 }
 export function manuallyReadRoster(text, members) {
   const result = { members: [], guests: [], unresolved: [] };
