@@ -22,6 +22,7 @@ import {
 } from "./loot-review.mjs";
 import {
   recognizeIndependentRoster,
+  refreshExactRoster,
   manuallyReadRoster,
   resolveReading,
   correctAnyReading,
@@ -55,7 +56,7 @@ function confirmedExamples(d) {
         !r.pending &&
         !r.ignored &&
         r.name &&
-        ((r.origin === "registry" && !r.truncated) ||
+        ((r.origin === "registry" && !r.truncated && !r.uncertain) ||
           ["manual-correction", "confirmed-selection"].includes(r.origin)),
     )
     .map((r) => ({
@@ -1701,6 +1702,8 @@ export class ImportWorkflow {
           d.nicknameMemoryFailed = true;
         }
       } else throw Error("INVALID_INPUT");
+      if (d.analyzed && ["images", "reviewNames", "backreview"].includes(action))
+        refreshExactRoster(d);
       if (action !== "publish") delete d.publication;
       this.store.put(d);
       await interaction.editReply(renderDraft(d));
