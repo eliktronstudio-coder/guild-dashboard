@@ -14,9 +14,8 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
-      - name: Read-only verification of XD website and Discord services
+      - name: Read only activity totals
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SSH_KEY: ${{ secrets.TIMEWEB_SSH_PRIVATE_KEY }}
           KNOWN_HOSTS: "200.165.236.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHI/yS3feBcn44XW5y4JDKep+SmRZlR2VxGcL6Rl8KDf"
         run: |
@@ -27,4 +26,54 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/xd_operations
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/xd_operations ~/.ssh/known_hosts
-          ssh -i ~/.ssh/xd_operations -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes root@200.165.236.194 'set -eu; systemctl is-active xd-guild; systemctl is-active xd-discord-bot; systemctl is-active xd-guild-deploy.timer; test "$(cat /var/lib/xd-guild-deploy/deployed)" = "$(cat /var/lib/xd-discord-bot/deployed)"; systemctl show xd-discord-bot --property=NRestarts; echo REFERENCE_UI_SERVICES_VERIFIED_NO_RECOGNITION'
+          ssh -i ~/.ssh/xd_operations -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes root@200.165.236.194 'set -eu; cd /var/www/xd-discord-bot/current; set -a; . /etc/xd-discord-bot.env; set +a; runuser -u xd-discord --preserve-environment -- node --no-warnings --input-type=module -' <<'XD_OPS_EOF'
+          import {siteClient} from './src/site.mjs';
+          import {REST,Routes} from 'discord.js';
+          import {DatabaseSync} from 'node:sqlite';
+          try {
+          const site=siteClient(process.env.XD_SITE_ORIGIN??'https://xd-guild.ru',process.env.DISCORD_IMPORT_SECRET);
+          const cfg=await site('runtime');
+          if(!cfg.enabled) throw Error();
+          const rest=new REST({version:'10'}).setToken(cfg.token), me=await rest.get(Routes.user('@me'));
+          const channel=await rest.get(Routes.channel(cfg.channel));
+          if(channel.guild_id!==cfg.server)throw Error();
+          const ctx={server:cfg.server,channel:cfg.channel,parent:null,user:me.id};
+          const cat=await site('context',{context:ctx});
+          const db=new DatabaseSync('/var/lib/xd-discord-bot/drafts.sqlite',{readOnly:true});
+          const drafts=new Map();
+          for(const row of db.prepare('select payload from drafts order by updated').iterate()){
+          const d=JSON.parse(row.payload);
+          if(d.context?.server===cfg.server && d.context?.channel===cfg.channel && !drafts.get(d.message)?.event)drafts.set(d.message,d)
+          }
+          const all=[], replies=new Map(); let before;
+          do {
+           const messages=await rest.get(Routes.channelMessages(cfg.channel),{query:new URLSearchParams({limit:'100',...(before?{before}:{})})});
+           for(const m of messages){
+           if(m.author.id===me.id && m.message_reference?.message_id) {
+           const k=m.message_reference.message_id;
+           if(!replies.has(k)||m.content.startsWith('Активность сохранена:'))replies.set(k,m);
+           }
+           if(!m.author.bot&&m.attachments.some(a=>/^image\/(png|jpe?g|webp)$/i.test(a.content_type??'')||/\.(png|jpe?g|webp)$/i.test(a.filename)))all.push(m);
+           }
+           before=messages.length===100?messages.at(-1).id:null;
+          }while(before);
+          const stats={images:all.length,savedReply:0,savedDraft:0,pending:0,withReply:0,withCaption:0,single:0,withSelection:0,noDraft:0,emptyRoster:0,cleanRoster:0,unresolved:0,hasEvidence:0,exactCaption:0,extraImages:0,byDay:{}};
+          for(const m of all){
+           const d=drafts.get(m.id),reply=replies.get(m.id), date=new Date(Date.parse(m.timestamp)+10800000).toISOString().slice(0,10);
+           if(reply?.content.startsWith('Активность сохранена:'))stats.savedReply++;
+           if(d?.event)stats.savedDraft++;
+           if(d?.event||reply?.content.startsWith('Активность сохранена:'))continue;
+           stats.pending++;stats.byDay[date]=(stats.byDay[date]??0)+1;
+           if(m.attachments.length===1)stats.single++;else stats.extraImages++;
+           if(reply)stats.withReply++;if(m.content.trim())stats.withCaption++;
+           if(cat.activities.some(a=>a.name.toLowerCase()===m.content.trim().toLowerCase()))stats.exactCaption++;
+           if(!d)stats.noDraft++;else{
+           if(d.activity)stats.withSelection++;
+           if(d.evidence?.some(e=>e.kind==='roster'))stats.hasEvidence++;
+           if(!d.roster?.members?.length)stats.emptyRoster++;else if(d.roster?.unresolved?.length)stats.unresolved++;else stats.cleanRoster++;
+           }
+          }
+          console.log('XD_ACTIVITY_AUDIT',JSON.stringify(stats));
+          db.close();
+          } catch(e){console.error('XD_ACTIVITY_ERROR',e.status||e.name||'failed');process.exitCode=1}
+          XD_OPS_EOF
