@@ -133,27 +133,29 @@ grant execute on function auth.jwt(),auth.uid() to authenticated,anon;""")
     sql(auth() + sale(loot, request))
     sql(f"insert into public.attendance(guild_id,event_id,membership_id,mark) values('{GUILD}','{e}','{MEMBER}','present');")
     sql(auth()+f"select public.finalize_attendance('{e}',1);")
-    allocation = str(uuid.uuid4())
-    expected = scalar(auth()+f"select public.treasury_allocation_preview('{request}')::text;")
-    allocate = f"select public.allocate_weighted_sale('{allocation}','{request}',array['{MEMBER}'::uuid],'Подтверждённая явка','{expected}'::jsonb);"
-    first = held(allocate); sql(auth()+allocate); finish(first)
-    assert scalar(f"select count(*) from public.treasury_awards where allocation_id='{allocation}';") == '1'
-    second = sql(auth()+f"select public.allocate_weighted_sale('{uuid.uuid4()}','{request}',array['{MEMBER}'::uuid],'Повторное начисление','{expected}'::jsonb);",check=False)
-    assert second.returncode and 'ALREADY_ALLOCATED' in second.stderr
-    print('PASS: concurrent allocation retry creates one award',flush=True)
-    award = scalar(f"select id from public.treasury_awards where allocation_id='{allocation}';")
-    payout = str(uuid.uuid4())
-    pay = f"select public.pay_treasury_award('{payout}','{award}',1,1000000000,'Передано в игре');"
+    # Since migration 028 users cannot allocate sales directly. Exercise the
+    # same atomic quote / payment path as the salary page, with two live sales.
+    def salary_signature():
+        return scalar(auth()+"select public.lifetime_payroll_report()->>'signature';")
+    def pay_prime(request_id, signature):
+        return f"select public.pay_lifetime_salary('{request_id}','{MEMBER}','prime','{signature}');"
+    expected = salary_signature()
+    payment = str(uuid.uuid4())
+    pay = pay_prime(payment, expected)
     first = held(pay)
-    second = sql(auth()+f"select public.pay_treasury_award('{uuid.uuid4()}','{award}',1,1000000000,'Вторая выплата');",check=False)
+    second = sql(auth()+pay_prime(uuid.uuid4(), expected), check=False)
     finish(first)
-    assert second.returncode and 'STALE_VERSION' in second.stderr
+    assert second.returncode and 'CALCULATION_CHANGED' in second.stderr, second.stderr
     sql(auth()+pay)
-    assert scalar(f"select sum(amount_units) from public.treasury_payouts where award_id='{award}' and voided_at is null;")=='1000000000'
-    print('PASS: competing payouts cannot pay one obligation twice',flush=True)
+    assert scalar("select count(*) from public.salary_payment_requests;") == '1'
+    assert scalar("select count(*) from public.treasury_awards;") == '2'
+    assert scalar("select sum(amount_units) from public.treasury_payouts where voided_at is null;") == '2000000000'
+    assert scalar(auth()+"select public.treasury_lifetime_summary()->>'prime_units';") == '0'
+    print('PASS: competing payouts and retries credit both Prime sales exactly once',flush=True)
+    payout = scalar("select id from public.treasury_payouts order by id limit 1;")
     cancel = f"select public.void_treasury_payout('{payout}','Исправление ошибочной записи');"
     first = held(cancel); sql(auth()+cancel); finish(first)
-    assert scalar(f"select count(*) from public.treasury_payouts where award_id='{award}' and voided_at is null;")=='0'
+    assert scalar(auth()+"select public.treasury_lifetime_summary()->>'prime_units';") == '1000000000'
     print('PASS: concurrent payout cancellations restore debt once',flush=True)
     assert scalar(auth()+"select public.treasury_summary()->>'guild_units';")=='0'
     spend = sql(auth()+f"select public.record_treasury_expense('{uuid.uuid4()}',1,'Расход гильдии');",check=False)
@@ -260,30 +262,26 @@ grant execute on function auth.jwt(),auth.uid() to authenticated,anon;""")
     assert scalar(f"select count(*) from public.event_signups where event_id='{e}';") == '0'
     print('PASS: Mini App launch expiring during lock wait cannot create signup',flush=True)
 
-    # Weighted pools: simultaneous confirmation and a coefficient changed during lock wait.
+    # A changed coefficient invalidates a stale quote. A repeated payment
+    # consumes the remaining Prime revenue once, including the prior reversal.
     sql(f"insert into auth.sessions(id,user_id) values('{SESSION}','{USER}') on conflict do nothing; delete from public.revoked_sessions where session_id='{SESSION}';")
-    boss = str(uuid.uuid4())
-    sql(auth()+f"select public.save_catalog('{boss}','boss',0,'Проверочный РБ','',0,200,false);")
     e = event()
-    sql(auth()+f"select public.set_event_boss('{e}',1,'{boss}');")
     loot = add(e); request = str(uuid.uuid4())
     sql(auth()+sale(loot,request))
     sql(f"insert into public.attendance(guild_id,event_id,membership_id,mark) values('{GUILD}','{e}','{MEMBER}','present');")
-    sql(auth()+f"select public.finalize_attendance('{e}',2);")
-    expected = scalar(auth()+f"select public.treasury_pool_preview(array['{e}'::uuid])::text;")
-    pool = str(uuid.uuid4())
-    command = f"select public.allocate_treasury_pool('{pool}',array['{e}'::uuid],'{expected}'::jsonb,'Проверочный фонд');"
+    sql(auth()+f"select public.finalize_attendance('{e}',1);")
+    command = pay_prime(uuid.uuid4(), salary_signature())
     first = held(f"select public.set_member_weight('{MEMBER}',1,125);")
     second = sql(auth()+command,check=False);finish(first)
-    assert second.returncode and 'CALCULATION_CHANGED' in second.stderr
-    assert scalar('select count(*) from public.treasury_pools;') == '0'
-    print('PASS: coefficient change while pool waits rejects stale preview without awards',flush=True)
-    expected = scalar(auth()+f"select public.treasury_pool_preview(array['{e}'::uuid])::text;")
-    command = f"select public.allocate_treasury_pool('{pool}',array['{e}'::uuid],'{expected}'::jsonb,'Проверочный фонд');"
+    assert second.returncode and 'CALCULATION_CHANGED' in second.stderr, second.stderr
+    assert scalar("select count(*) from public.salary_payment_requests;") == '1'
+    print('PASS: coefficient change while paying rejects a stale quote',flush=True)
+    command = pay_prime(uuid.uuid4(), salary_signature())
     first=held(command);sql(auth()+command);finish(first)
-    assert scalar(f"select count(*) from public.treasury_pools where id='{pool}';") == '1'
-    assert scalar(f"select sum(w.amount_units) from public.treasury_awards w join public.treasury_allocations a on a.id=w.allocation_id where a.pool_id='{pool}';") == '1000000000'
-    print('PASS: concurrent pool confirmation is idempotent and conserves the full fund',flush=True)
+    assert scalar("select count(*) from public.salary_payment_requests;") == '2'
+    assert scalar("select sum(amount_units) from public.treasury_payouts where voided_at is null;") == '3000000000'
+    assert scalar(auth()+"select public.treasury_lifetime_summary()->>'prime_units';") == '0'
+    print('PASS: concurrent salary confirmation is idempotent and conserves the full fund',flush=True)
 
     if '--restore' in sys.argv:
         from restore_drill import verify_restore
