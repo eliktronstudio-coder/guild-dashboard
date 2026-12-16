@@ -27,4 +27,4 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/xd_operations
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/xd_operations ~/.ssh/known_hosts
-          python operations/scripts/verify-prime-readiness.py
+          ssh -i ~/.ssh/xd_operations -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes root@200.165.236.194 'set -eu; systemctl is-active xd-guild-deploy.timer; for attempt in $(seq 1 45); do if test "$(cat /var/lib/xd-guild-deploy/deployed)" = "48f9c7334fb4569e910bb7aaf8df2dd544866b9d" && test "$(cat /var/lib/xd-discord-bot/deployed)" = "48f9c7334fb4569e910bb7aaf8df2dd544866b9d"; then systemctl is-active xd-guild; systemctl is-active xd-discord-bot; curl --fail --silent --show-error --max-time 10 -o /dev/null http://127.0.0.1:3001/login; echo PRIME_RELEASE_VERIFIED; exit 0; fi; sleep 10; done; echo PRIME_DEPLOYED_VERSION_MISMATCH; exit 1'
