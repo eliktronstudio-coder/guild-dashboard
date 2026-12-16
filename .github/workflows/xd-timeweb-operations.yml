@@ -14,7 +14,7 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
-      - name: Review pending activity screen count
+      - name: Verify Discord activity history
         env:
           SSH_KEY: ${{ secrets.TIMEWEB_SSH_PRIVATE_KEY }}
           KNOWN_HOSTS: "200.165.236.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHI/yS3feBcn44XW5y4JDKep+SmRZlR2VxGcL6Rl8KDf"
@@ -225,17 +225,14 @@ jobs:
           const {posts}=await scanActivityChannel({rest,channel,botId:me.id});
           const records=[];
           for (const {message:m,reply,alreadyMarked,caption} of posts){
-          if(seen.has(m.id))continue;
-          const d=drafts.get(m.id),files=m.attachments.filter(isImage),file=files[0];
-          const info={title:caption.slice(0,200),text:m.content?.trim()?.slice(0,200),file:file.filename,n:files.length,marked:alreadyMarked,confirmed:Boolean(d?.event),selected:d?.activity?.name??null,unresolved:d?.roster?.unresolved?.length,has_reply:Boolean(reply)};
-          let roster_jpeg=null;
-          if(!alreadyMarked&&!d?.event){
-          try{
-          const orig=await downloadImage(file.url);info.sha=createHash('sha256').update(orig).digest('hex');
-          const evidence=await prepareEvidence(orig);info.digest=createHash('sha256').update(evidence).digest('hex');roster_jpeg=evidence.split(',')[1];
-          }catch{info.no_preview=true}
-          }
-          records.push({message_id:m.id,posted_at:m.timestamp,info,roster_jpeg});
+           const d=drafts.get(m.id);
+           if(seen.has(m.id)){
+            const title=/^[\p{L}\p{N}\s+×_,.-]{1,65}$/u.test(caption)?caption:null;
+            records.push({message_id:m.id,posted_at:m.timestamp,info:{saved:true,title,marked:alreadyMarked,has_reply:!!reply,has_draft:!!d,confirmed:!!d?.event}});
+           }else if(reply&&d){
+            const info={draft_for:m.id,chosen:d.activity?.name??null,mode:d.mode,source:d.source,weight:d.coefficientWeight,roster:d.roster.members.map(m=>m.nickname),guests:d.roster.guests,unknown:d.roster.unresolved,last_edit:d.lastEditedBy&&d.lastEditedBy!==d.owner,drop:d.loot?.items?.length??0};
+            if(Buffer.byteLength(JSON.stringify(info))<15000)records.push({message_id:reply.id,posted_at:reply.timestamp,info});
+           }
           }
           db.close();console.log(JSON.stringify(records));
           }catch(e){console.log('ERR '+(e.status||e.name));process.exitCode=1}
@@ -243,5 +240,5 @@ jobs:
           rows=json.loads(records)
           for i in range(0,len(rows),8):
               webData("await sq('xd_roster_reconciliation_20261216?on_conflict=message_id', JSON.parse(input));console.log('ok')",json.dumps(rows[i:i+8]))
-          print('XD_ACTIVITY_REVIEW',len(rows),sum(1 for row in rows if row['roster_jpeg']))
+          print('XD_ACTIVITY_STATUS',len(rows),sum(1 for row in rows if row['info'].get('draft_for')))
           XD_OPS_EOF
