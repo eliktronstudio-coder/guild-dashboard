@@ -83,14 +83,14 @@ test("posting immediately sells exact quantity × unit price, with no outstandin
         "select fund_units::text from public.treasury_sales where id=$1",
         [request],
       ),
-      "2100000",
+      "3000000",
     );
     assert.equal(
       await c.scalar(
         "select guild_units::text from public.treasury_sales where id=$1",
         [request],
       ),
-      "900000",
+      "0",
     );
     assert.equal(
       await c.scalar(

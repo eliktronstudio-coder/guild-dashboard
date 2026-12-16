@@ -93,25 +93,6 @@ export async function recordPayout(
     success: "Выплата записана. Остаток казны и долг игроку обновлены.",
   };
 }
-export async function recordExpense(
-  _: FormState,
-  form: FormData,
-): Promise<FormState> {
-  await checkOrigin();
-  const { client } = await requirePermission("treasury.spend");
-  const request = field(form, "requestId"),
-    amount = parseGold(field(form, "amount"));
-  if (!isUuid(request) || !amount || BigInt(amount) <= 0n || !confirmed(form))
-    return { error: "Проверьте сумму и подтвердите фактический расход." };
-  const { error } = await client.rpc("record_treasury_expense", {
-    p_request_id: request,
-    p_amount_units: amount,
-    p_purpose: field(form, "purpose"),
-  });
-  if (error) return { error: errorText(error.message) };
-  refresh();
-  return { success: "Расход записан из казны гильдии." };
-}
 async function cancel(
   form: FormData,
   permission: string,

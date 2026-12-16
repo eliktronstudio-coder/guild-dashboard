@@ -31,11 +31,6 @@ export function formatGold(units: string): string {
     (fraction ? "," + fraction : "")
   );
 }
-export function splitSale(units: string, source: TreasurySource) {
-  const gross = BigInt(units),
-    guild = source === "prime" ? (gross * 3n) / 10n : 0n;
-  return { guild: guild.toString(), fund: (gross - guild).toString() };
-}
 /** Quantity × unit price in fixed-point gold; shared by previews and server actions. */
 export function inventorySaleTotal(
   quantity: string | number,

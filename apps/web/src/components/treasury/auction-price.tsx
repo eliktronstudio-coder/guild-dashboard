@@ -4,7 +4,7 @@ import {
   formatGold,
   goldInput,
   inventorySaleTotal,
-  splitSale,
+  sourceName,
   type TreasurySource,
 } from "@/lib/treasury";
 export function AuctionPrice({
@@ -20,9 +20,7 @@ export function AuctionPrice({
 }) {
   const [quantity, setQuantity] = useState("1"),
     [unit, setUnit] = useState(goldInput(price));
-  const total = inventorySaleTotal(quantity, unit),
-    valid = total !== null && Number(quantity) <= available,
-    split = valid ? splitSale(total, source) : null;
+  const total = inventorySaleTotal(quantity, unit);
   return (
     <>
       <label>
@@ -51,13 +49,10 @@ export function AuctionPrice({
         />
       </label>
       <p className="notice" aria-live="polite">
-        {split && total !== null ? (
+        {total !== null && Number(quantity) <= available ? (
           <>
-            Сумма продажи: {formatGold(total)} зол.
-            <br />
-            {source === "prime"
-              ? `В прайм: ${formatGold(split.fund)} · гильдии: ${formatGold(split.guild)} зол.`
-              : `В мини РБ: ${formatGold(split.fund)} зол.`}
+            Сумма продажи: {formatGold(total)} зол. · 100% в казну «
+            {sourceName(source)}»
           </>
         ) : (
           "Укажите доступное количество и положительную цену. Сумма — не больше 10 000 000 000 золота."

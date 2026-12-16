@@ -1472,7 +1472,7 @@ td details label {
 }
 .treasury-totals {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   margin: 28px 0 18px;
 }
@@ -1734,6 +1734,9 @@ td details label {
 @media (max-width: 1200px) {
   .treasury-totals {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .treasury-total.stock {
+    grid-column: 1 / -1;
   }
 }
 @media (max-width: 500px) {
@@ -2022,6 +2025,11 @@ h1,h2,h3{font-family:Unbounded,Geist,sans-serif}h1{font-size:clamp(28px,3.4vw,44
 .command-leaderboard ol{padding:0;margin:0;list-style:none}.command-leaderboard li{display:flex;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}.command-leaderboard li a{flex:1;min-width:0;overflow-wrap:anywhere}.command-leaderboard small{display:block;color:var(--muted);margin-top:4px}.rank-number{display:flex;align-items:center;justify-content:center;width:32px;height:32px;border:1px solid var(--line);border-radius:50%;color:var(--gold)}.command-percent{color:var(--gold)}.command-event-list{padding:0;list-style:none}.command-event-list li{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:16px 0;border-bottom:1px solid var(--line)}.command-event-list a{flex:1 1 200px;color:var(--text);font-weight:600}.command-event-list time{font-size:12px;color:var(--muted)}
 .panel-cell{min-width:0}.panel-cell>div:first-child>section{height:100%}.public-story{background:linear-gradient(180deg,var(--card-scrim),var(--card-scrim)),url('/command/hero-banner.png') center/cover}.public-card{background:var(--panel)}
 @media(min-width:1024px){.panel-cell{grid-column:span var(--panel-span);height:var(--panel-height);overflow:auto}}
+@media (min-width: 1151px) {
+  .dashboard-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
 @media(max-width:1150px){.command-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:767px){.command-hero{padding:26px 20px;min-height:240px}.command-filters label{flex-basis:100%}.command-filters button{width:100%}.command-stat{padding:16px}.command-stat strong{font-size:19px}.theme-text{display:none}.theme-toggle{padding:6px 10px}.sidebar nav a .nav-text{font-size:10px}.series-chart svg{height:190px}.command-hero-foot>span{display:none}}
 @media(max-width:390px){.command-stats{grid-template-columns:1fr}}

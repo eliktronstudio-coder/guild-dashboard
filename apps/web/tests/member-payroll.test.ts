@@ -93,7 +93,7 @@ test("period payroll: 20% threshold, exact redistribution, coefficients, both fu
     assert.equal(member.eligible, false);
     assert.equal(member.percentage, 17);
     assert.equal(member.prime_projection, "0");
-    assert.equal(owner.prime_projection, "7000");
+    assert.equal(owner.prime_projection, "10000");
     assert.equal(owner.mini_projection, "10001");
     assert.equal(owner.pvp_percentage, 100);
     const claimEvent = await c.event([m[1], m[2]]);
@@ -103,10 +103,10 @@ test("period payroll: 20% threshold, exact redistribution, coefficients, both fu
     assert.equal(member.eligible, true);
     assert.equal(member.percentage, 29);
     assert.ok(BigInt(member.prime_projection) > 0n);
-    assert.ok(BigInt(owner.prime_projection) < 7000n);
+    assert.ok(BigInt(owner.prime_projection) < 10000n);
     assert.equal(
       r.rows.reduce((sum, x) => sum + BigInt(x.prime_projection), 0n),
-      7000n,
+      10000n,
     );
     assert.equal(
       r.rows.reduce((sum, x) => sum + BigInt(x.mini_projection), 0n),
@@ -161,7 +161,7 @@ test("period payroll: 20% threshold, exact redistribution, coefficients, both fu
     r = await c.report();
     assert.equal(
       r.rows.reduce((sum, x) => sum + BigInt(x.prime_projection), 0n),
-      7000n,
+      10000n,
     );
     await assert.rejects(
       db.query(
@@ -356,7 +356,7 @@ test("exactly 20% qualifies, zero attendance keeps funds unallocated, registry v
   }
 });
 
-test("lifetime treasury includes prior-period sales and still subtracts actual payouts and guild expenses", async () => {
+test("lifetime treasury credits all sales to their funds, subtracts payouts and disallows new guild expenses", async () => {
   const c = await setup();
   try {
     await c.event([c.members[2]]);
@@ -387,12 +387,15 @@ test("lifetime treasury includes prior-period sales and still subtracts actual p
       "select public.treasury_lifetime_summary()",
     );
     assert.equal(current.prime_units, "0");
-    assert.equal(full.prime_units, "70000");
+    assert.equal(full.prime_units, "100000");
     assert.equal(full.mini_units, "40000");
-    assert.equal(full.guild_units, "30000");
-    await c.db.query(
-      "select public.record_treasury_expense($1,5000,'Расход гильдии')",
-      [randomUUID()],
+    assert.equal(full.guild_units, "0");
+    await assert.rejects(
+      c.db.query(
+        "select public.record_treasury_expense($1,5000,'Расход гильдии')",
+        [randomUUID()],
+      ),
+      /permission denied/,
     );
     const payroll = await c.scalar<PayrollReport>(
       "select public.period_payroll_report($1)",
@@ -407,8 +410,8 @@ test("lifetime treasury includes prior-period sales and still subtracts actual p
     );
     assert.equal(full.prime_units, "0");
     assert.equal(full.mini_units, "40000");
-    assert.equal(full.guild_units, "25000");
-    assert.equal(full.guild_expense_units, "5000");
+    assert.equal(full.guild_units, "0");
+    assert.equal(full.guild_expense_units, "0");
     await c.db.exec(
       "reset role;delete from public.role_permissions where permission='treasury.read'",
     );

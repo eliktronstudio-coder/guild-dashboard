@@ -140,13 +140,13 @@ test("general and XD positions conserve received stock and category; only transf
       await c.scalar(
         "select sum(fund_units)::text from public.treasury_sales where source='prime'",
       ),
-      "210000",
+      "300000",
     );
     assert.equal(
       await c.scalar(
         "select sum(guild_units)::text from public.treasury_sales",
       ),
-      "90000",
+      "0",
     );
     const mini = randomUUID();
     await db.query(

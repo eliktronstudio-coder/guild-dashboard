@@ -61,9 +61,10 @@ def add(e, quantity=1):
     loot = str(uuid.uuid4())
     statement = f"select public.add_treasury_loot('{loot}','{e}','Тестовый дроп','Материалы',{quantity},10000,'');"
     sql(auth() + statement)
+    sql(auth() + f"select public.transfer_inventory_to_xd('{uuid.uuid4()}','{loot}',1,{quantity});")
     return loot
 
-def sale(loot, request, version=1):
+def sale(loot, request, version=2):
     return f"select public.sell_treasury_loot('{request}','{loot}',{version},1,1000000000,'');"
 
 def verify(loot, remaining, sales):
@@ -82,7 +83,7 @@ try:
     else:
         raise AssertionError("Temporary PostgreSQL did not become ready")
     sql("""create role anon; create role authenticated; create role service_role; create schema auth;
-create table auth.users(id uuid primary key,email_confirmed_at timestamptz);
+create table auth.users(id uuid primary key,email_confirmed_at timestamptz,email text unique,raw_user_meta_data jsonb not null default '{}');
 create table auth.sessions(id uuid primary key,user_id uuid references auth.users);
 create table auth.identities(user_id uuid references auth.users,provider text);
 create function auth.jwt() returns jsonb language sql stable as $$select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb$$;
@@ -91,7 +92,7 @@ grant usage on schema auth to authenticated,anon;
 grant execute on function auth.jwt(),auth.uid() to authenticated,anon;""")
     for migration in sorted((ROOT / "supabase/migrations").glob("*.sql")):
         sql(migration.read_text())
-    sql(f"insert into auth.users values('{USER}',now()); insert into auth.sessions values('{SESSION}','{USER}'); select private.bootstrap_owner('{USER}','Владелец');")
+    sql(f"insert into auth.users(id,email_confirmed_at) values('{USER}',now()); insert into auth.sessions values('{SESSION}','{USER}'); select private.bootstrap_owner('{USER}','Владелец');")
     MEMBER = scalar(f"select id from public.memberships where user_id='{USER}';")
     loot = add(event())
     first = held(sale(loot, str(uuid.uuid4())))
@@ -105,8 +106,8 @@ grant execute on function auth.jwt(),auth.uid() to authenticated,anon;""")
     first = held(sale(loot, request))
     second = sql(auth() + sale(loot, request))
     finish(first); verify(loot, 0, 1)
-    assert scalar(f"select guild_units||','||fund_units from public.treasury_sales where id='{request}';") == "300000000,700000000"
-    print("PASS: concurrent identical requests create exactly one 70/30 allocation", flush=True)
+    assert scalar(f"select guild_units||','||fund_units from public.treasury_sales where id='{request}';") == "0,1000000000"
+    print("PASS: concurrent identical requests create one full Prime credit", flush=True)
 
     statement = f"select public.void_treasury_sale('{request}','Отмена тестовой продажи');"
     first = held(statement); sql(auth() + statement); finish(first); verify(loot, 1, 0)
@@ -120,7 +121,7 @@ grant execute on function auth.jwt(),auth.uid() to authenticated,anon;""")
     print("PASS: tag cannot change while first loot is being registered", flush=True)
 
     treasurer = str(uuid.uuid4()); session = str(uuid.uuid4())
-    sql(f"insert into auth.users values('{treasurer}',now()); insert into auth.sessions values('{session}','{treasurer}'); insert into public.memberships(guild_id,user_id,nickname) values('{GUILD}','{treasurer}','Казначей'); insert into public.membership_roles select m.guild_id,m.id,r.id from public.memberships m join public.roles r on r.guild_id=m.guild_id and r.code='treasurer' where m.user_id='{treasurer}';")
+    sql(f"insert into auth.users(id,email_confirmed_at) values('{treasurer}',now()); insert into auth.sessions values('{session}','{treasurer}'); insert into public.memberships(guild_id,user_id,nickname) values('{GUILD}','{treasurer}','Казначей'); insert into public.membership_roles select m.guild_id,m.id,r.id from public.memberships m join public.roles r on r.guild_id=m.guild_id and r.code='treasurer' where m.user_id='{treasurer}';")
     loot = add(event())
     first = held(f"select 1 from public.guilds where id='{GUILD}' for update; delete from public.membership_roles where membership_id in (select id from public.memberships where user_id='{treasurer}');", identity=False)
     second = sql(auth(treasurer, session) + sale(loot, str(uuid.uuid4())), check=False)
@@ -142,28 +143,22 @@ grant execute on function auth.jwt(),auth.uid() to authenticated,anon;""")
     print('PASS: concurrent allocation retry creates one award',flush=True)
     award = scalar(f"select id from public.treasury_awards where allocation_id='{allocation}';")
     payout = str(uuid.uuid4())
-    pay = f"select public.pay_treasury_award('{payout}','{award}',1,700000000,'Передано в игре');"
+    pay = f"select public.pay_treasury_award('{payout}','{award}',1,1000000000,'Передано в игре');"
     first = held(pay)
-    second = sql(auth()+f"select public.pay_treasury_award('{uuid.uuid4()}','{award}',1,700000000,'Вторая выплата');",check=False)
+    second = sql(auth()+f"select public.pay_treasury_award('{uuid.uuid4()}','{award}',1,1000000000,'Вторая выплата');",check=False)
     finish(first)
     assert second.returncode and 'STALE_VERSION' in second.stderr
     sql(auth()+pay)
-    assert scalar(f"select sum(amount_units) from public.treasury_payouts where award_id='{award}' and voided_at is null;")=='700000000'
+    assert scalar(f"select sum(amount_units) from public.treasury_payouts where award_id='{award}' and voided_at is null;")=='1000000000'
     print('PASS: competing payouts cannot pay one obligation twice',flush=True)
     cancel = f"select public.void_treasury_payout('{payout}','Исправление ошибочной записи');"
     first = held(cancel); sql(auth()+cancel); finish(first)
     assert scalar(f"select count(*) from public.treasury_payouts where award_id='{award}' and voided_at is null;")=='0'
     print('PASS: concurrent payout cancellations restore debt once',flush=True)
-    available = scalar(auth()+"select public.treasury_summary()->>'guild_units';")
-    expense = str(uuid.uuid4())
-    spend = f"select public.record_treasury_expense('{expense}',{available},'Расход гильдии');"
-    first = held(spend)
-    second = sql(auth()+f"select public.record_treasury_expense('{uuid.uuid4()}',1,'Лишний расход');",check=False)
-    finish(first)
-    assert second.returncode and 'INSUFFICIENT_FUNDS' in second.stderr
     assert scalar(auth()+"select public.treasury_summary()->>'guild_units';")=='0'
-    print('PASS: concurrent expenses cannot overspend guild cash',flush=True)
-
+    spend = sql(auth()+f"select public.record_treasury_expense('{uuid.uuid4()}',1,'Расход гильдии');",check=False)
+    assert spend.returncode and 'permission denied' in spend.stderr
+    print('PASS: the retired guild reserve cannot be spent',flush=True)
 
     # Two independent database sessions exercise Telegram deduplication and worker leases.
     command = "set role service_role; select public.receive_telegram_update(1001,123456,null,'help',null);"
@@ -287,7 +282,7 @@ grant execute on function auth.jwt(),auth.uid() to authenticated,anon;""")
     command = f"select public.allocate_treasury_pool('{pool}',array['{e}'::uuid],'{expected}'::jsonb,'Проверочный фонд');"
     first=held(command);sql(auth()+command);finish(first)
     assert scalar(f"select count(*) from public.treasury_pools where id='{pool}';") == '1'
-    assert scalar(f"select sum(w.amount_units) from public.treasury_awards w join public.treasury_allocations a on a.id=w.allocation_id where a.pool_id='{pool}';") == '700000000'
+    assert scalar(f"select sum(w.amount_units) from public.treasury_awards w join public.treasury_allocations a on a.id=w.allocation_id where a.pool_id='{pool}';") == '1000000000'
     print('PASS: concurrent pool confirmation is idempotent and conserves the full fund',flush=True)
 
     if '--restore' in sys.argv:
