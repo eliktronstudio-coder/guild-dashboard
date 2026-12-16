@@ -342,29 +342,22 @@ export default async function Page({
                 ].indexOf(b.id),
             )}
           />
-          <div className="stats-grid command-stats">
+          <div className="stats-grid command-stats dashboard-stats">
             {data.finance && (
               <>
                 <StatCard
                   title="Казна Прайма"
                   value={money(data.finance.current.prime_units)}
-                  note="70% — фонд зарплат · текущий остаток"
+                  note="100% выручки Прайма · остаток после выплат"
                   href="/treasury"
                   art="/command/art/kpi-prime.webp"
                 />
                 <StatCard
                   title="Казна Мини-РБ"
                   value={money(data.finance.current.mini_units)}
-                  note="100% — фонд Мини-РБ · текущий остаток"
+                  note="100% выручки Мини-РБ · остаток после выплат"
                   href="/treasury?inventory=mini_rb"
                   art="/command/art/kpi-minirb.webp"
-                />
-                <StatCard
-                  title="Казна гильдии"
-                  value={money(data.finance.current.guild_units)}
-                  note="30% Прайма · резерв после расходов"
-                  href="/treasury"
-                  art="/command/art/kpi-guild.webp"
                 />
                 <StatCard
                   title="Непроданный дроп"

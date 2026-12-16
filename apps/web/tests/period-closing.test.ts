@@ -72,7 +72,7 @@ test("closing freezes composition, reserves awards, retains stock; late sales an
         from,
       ]);
     let r = await report();
-    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "35000");
+    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "50000");
     await c.as(2);
     await assert.rejects(
       db.query("select public.close_payroll_period($1,$2)", [
@@ -129,7 +129,7 @@ test("closing freezes composition, reserves awards, retains stock; late sales an
     await c.as(1);
     r = await report();
     assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "0");
-    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_fixed, "35000");
+    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_fixed, "50000");
     await db.exec("reset role");
     await db.query(
       "update public.memberships set nickname='Переименован',payout_weight=20 where id=$1",
@@ -144,15 +144,15 @@ test("closing freezes composition, reserves awards, retains stock; late sales an
       [randomUUID(), loot],
     );
     r = await report();
-    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "35000");
+    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "50000");
     assert.equal(r.rows.find((x) => x.id === m[1])?.nickname, "Владелец");
     await db.query(
       "select public.pay_period_member($1,$2,$3,'prime',$4,'Передано в игре')",
       [randomUUID(), from, m[1], r.signature],
     );
     r = await report();
-    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_paid, "70000");
-    assert.equal(r.rows.find((x) => x.id === m[2])?.prime_fixed, "70000");
+    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_paid, "100000");
+    assert.equal(r.rows.find((x) => x.id === m[2])?.prime_fixed, "100000");
     assert.deepEqual(
       await c.scalar(
         "select snapshot from public.period_archives where id=$1",
@@ -177,8 +177,8 @@ test("closing freezes composition, reserves awards, retains stock; late sales an
       [randomUUID(), auction],
     );
     r = await report();
-    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "35000");
-    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_paid, "70000");
+    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "50000");
+    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_paid, "100000");
     await db.query("select public.cancel_inventory_auction($1,2)", [auction]);
     await db.query(
       "select public.discard_inventory_stock($1,$2,6,1,'Списание остатка архива')",
@@ -203,7 +203,7 @@ test("closing freezes composition, reserves awards, retains stock; late sales an
       [randomUUID(), loot],
     );
     r = await report();
-    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "70000");
+    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "100000");
     assert.deepEqual(
       await c.scalar(
         "select snapshot from public.period_archives where id=$1",
@@ -233,7 +233,7 @@ test("closing freezes composition, reserves awards, retains stock; late sales an
       [randomUUID(), loot],
     );
     r = await report();
-    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "105000");
+    assert.equal(r.rows.find((x) => x.id === m[1])?.prime_projection, "150000");
     assert.deepEqual(
       await c.scalar(
         "select snapshot from public.period_archives where id=$1",

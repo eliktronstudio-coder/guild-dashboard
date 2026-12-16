@@ -210,9 +210,7 @@ export default async function Page({
       </Link>
       <div className="page-heading">
         <h1>Экономика гильдии</h1>
-        <p className="muted">
-          Прайм, мини РБ, доля гильдии и имущество — в одном месте.
-        </p>
+        <p className="muted">Поступления, выплаты и дроп в обоих инвентарях.</p>
       </div>
       <nav className="form-links">
         <Link href="/rb-purchase">Расчёт покупки РБ →</Link>
@@ -228,20 +226,18 @@ export default async function Page({
           <h2>Остатки прошлых периодов</h2>
           <p>
             Прайм: {formatGold(totals.archive_prime_units)} · Мини РБ:{" "}
-            {formatGold(totals.archive_mini_units ?? "0")} · Накопления гильдии:{" "}
-            {formatGold(totals.archive_guild_units ?? "0")} зол.
+            {formatGold(totals.archive_mini_units ?? "0")} зол.
           </p>
           <p>
-            Золото сохраняется для выплат и расходов. Непроданный дроп остаётся
-            на складе.
+            Золото сохраняется для выплат. Непроданный дроп остаётся на складе.
           </p>
           <Link href="/archive">Закрытие периода и выплаты из архива →</Link>
         </section>
       )}
       <p className="caption treasury-explanation">
-        Первые три казны — остатки золота после продаж, выплат, расходов и
-        отмен. Общая казна — оценка оставшегося имущества; она не складывается с
-        золотом. Фильтры ниже не меняют эти итоги.
+        В Прайм и Мини РБ поступает 100% выручки от продаж своей категории.
+        Общая казна показывает стоимость непроданного дропа. Фильтры ниже не
+        меняют эти итоги.
       </p>
       {manage && (
         <section className="panel section-panel">
@@ -409,10 +405,12 @@ export default async function Page({
                 )}
                 <dt>Сумма продажи</dt>
                 <dd>{formatGold(s.gross_units)} зол.</dd>
-                <dt>{s.source === "prime" ? "В прайм" : "В мини РБ"}</dt>
-                <dd>{formatGold(s.fund_units)} зол.</dd>
-                <dt>В гильдию</dt>
-                <dd>{formatGold(s.guild_units)} зол.</dd>
+                {s.fund_units !== s.gross_units && (
+                  <>
+                    <dt>Зачислено в Прайм</dt>
+                    <dd>{formatGold(s.fund_units)} зол.</dd>
+                  </>
+                )}
               </dl>
               {s.note && <p className="profile-about">{s.note}</p>}
               {canAllocate && !s.voided_at && s.source === "prime" && (
@@ -446,7 +444,7 @@ export default async function Page({
                         <input type="checkbox" name="confirm" required />
                         <span>
                           Подтверждаю возврат предметов в учёт и снятие всей
-                          суммы продажи, включая долю гильдии.
+                          суммы продажи.
                         </span>
                       </label>
                     </ActionForm>
@@ -473,10 +471,8 @@ export default async function Page({
         p={p}
       />
       <p className="caption">
-        Все суммы в золоте, точность до 0,0001. При дробном отчислении доля
-        гильдии округляется вниз до этой единицы, остаток сохраняется в прайме.
-        Передача золота происходит в игре; здесь ведётся учёт начислений,
-        фактических выплат и расходов.
+        Суммы учитываются с точностью до 0,0001 золота. Передавайте золото в
+        игре и отмечайте фактические выплаты на сайте.
       </p>
     </GuildShell>
   );

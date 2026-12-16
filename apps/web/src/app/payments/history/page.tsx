@@ -4,6 +4,7 @@ import { GuildShell } from "@/components/shell";
 import { formatGold } from "@/lib/treasury";
 import { formatSalaryGold } from "@/lib/payroll";
 const labels: Record<string, string> = {
+  "salary.prime_transfer": "Перенос остатка в Прайм",
   "salary.calculation_changed": "Изменились начисления",
   "salary.statement_locked": "Ведомость зафиксирована",
   "salary.statement_completed": "Ведомость завершена",

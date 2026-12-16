@@ -14,7 +14,7 @@ member={'id':MEMBER,'user_id':USER,'nickname':'Тестовый участник
 event={'id':EVENT,'guild_id':GUILD,'title':'Разъярённый Левиафан','kind':'raid','starts_at':start,'status':'completed','counts_for_attendance':True,'attendance_finalized_at':start,'treasury_source':'prime','boss_name':'Разъярённый Левиафан','boss_weight':150}
 personal={'allocated_units':'1000000','paid_units':'250000','pending_units':'750000'}
 totals={key:'0' for key in ['prime_units','prime_gross_units','mini_units','guild_units','prime_reserved_units','mini_reserved_units','prime_free_units','mini_free_units','guild_expense_units','inventory_units','general_units','xd_units']}
-totals.update({'prime_units':'70000000','mini_units':'10000000','guild_units':'30000000','inventory_units':'5000000','sales_count':1,'stock_count':0,'priced_count':0,'unpriced_count':0})
+totals.update({'prime_units':'100000000','mini_units':'10000000','guild_units':'0','inventory_units':'5000000','sales_count':1,'stock_count':0,'priced_count':0,'unpriced_count':0})
 report={'members':1,'pending_applications':0,'active_members':1,'completed_events':1,'attendance':100,'own_attendance':100,'own_present':1,'own_finance':personal,'own_earned_units':'1000000','upcoming':[],'weeks':[{'from':start,'until':start,'active':1,'attendance':100}],'ranking':[{'membership_id':MEMBER,'nickname':member['nickname'],'present':1,'percentage':100}],'finance':{'current':totals,'sales_units':'100000000','reversed_units':'0','opening_units':'0','weeks':[{'from':start,'until':start,'sales_units':'100000000','reversed_units':'0','balance_units':'100000000'}]}}
 drops={}
 banners={}
@@ -40,7 +40,7 @@ class Fixture(BaseHTTPRequestHandler):
   elif path.endswith('/rpc/command_attendance_data'):data={'events':[event],'members':[member],'marks':[{'event_id':event['id'],'membership_id':MEMBER,'mark':'present'}]}
   elif path.endswith('/rpc/dashboard_report'):data=report
   elif path.endswith('/rpc/activity_journal'):data={'total':0,'page':1,'can_view_roster':True,'kpis':{'total':0,'average':None,'best':None,'cancelled':0},'rows':[]}
-  elif path.endswith(('/rpc/period_payroll_report','/rpc/lifetime_payroll_report')):data={'scope':'lifetime','from':'2026-10-15','until':'2026-11-15','signature':'a'*32,'prime_units':'70000000','mini_units':'10000000','rows':[{'id':MEMBER,'nickname':member['nickname'],'status':'active','payout_weight':100,'available':'100','present':'100','percentage':100,'prime_percentage':100,'mini_percentage':None,'pvp_percentage':None,'eligible':True,'prime_projection':'70000000','mini_projection':'10000000','prime_fixed':'0','mini_fixed':'0','prime_paid':'0','mini_paid':'0'}]}
+  elif path.endswith(('/rpc/period_payroll_report','/rpc/lifetime_payroll_report')):data={'scope':'lifetime','from':'2026-10-15','until':'2026-11-15','signature':'a'*32,'prime_units':'100000000','mini_units':'10000000','rows':[{'id':MEMBER,'nickname':member['nickname'],'status':'active','payout_weight':100,'available':'100','present':'100','percentage':100,'prime_percentage':100,'mini_percentage':None,'pvp_percentage':None,'eligible':True,'prime_projection':'70000000','mini_projection':'10000000','prime_fixed':'0','mini_fixed':'0','prime_paid':'0','mini_paid':'0'}]}
   elif path.endswith('/rpc/all_time_attendance_report'):data=[{'id':MEMBER,'nickname':member['nickname'],'status':'active','percentage':100,'prime_percentage':100,'mini_percentage':0,'pvp_percentage':0,'attendance_total':1,'attendance_present':1,'prime_total':1,'prime_present':1,'mini_total':0,'mini_present':0,'pvp_total':0,'pvp_present':0,'excused':0,'excluded':0,'absent':0,'eligible':True}]
   elif path.endswith(('/rpc/treasury_summary','/rpc/treasury_lifetime_summary')):data=totals
   elif path.endswith('/rpc/my_treasury_summary'):data=personal
@@ -77,6 +77,9 @@ with tempfile.TemporaryFile() as log:
       assert '/login' not in page.url and '/setup' not in page.url,(path,page.url)
       assert not [text for text in page.get_by_role('alert').all_text_contents() if text.strip()],(path,page.get_by_role('alert').all_text_contents())
       assert not page.evaluate('document.documentElement.scrollWidth>innerWidth+1'),(theme,width,path,'overflow')
+      if path in ['/dashboard','/treasury']:
+       assert page.get_by_text('Казна гильдии',exact=True).count()==0
+       assert page.get_by_text('100% выручки Прайма').count()>=1
       if theme=='dark' and width==1440 and path in ['/dashboard','/statistics']:page.screenshot(path=str(artifacts/(path[1:]+'-1440.png')),full_page=True)
    page.goto(origin+'/admin/drops',wait_until='networkidle')
    page.get_by_text('Добавить дроп',exact=True).first.click()

@@ -2,7 +2,7 @@
 import { useState } from "react";
 import {
   parseGold,
-  splitSale,
+  sourceName,
   formatGold,
   type TreasurySource,
 } from "@/lib/treasury";
@@ -14,8 +14,7 @@ export function SaleAmount({
   label?: string;
 }) {
   const [value, setValue] = useState("");
-  const amount = parseGold(value),
-    split = amount === null ? null : splitSale(amount, source);
+  const amount = parseGold(value);
   return (
     <>
       <label>
@@ -32,13 +31,9 @@ export function SaleAmount({
         />
       </label>
       <p className="notice" aria-live="polite">
-        {split
-          ? source === "prime"
-            ? `В прайм: ${formatGold(split.fund)} · гильдии: ${formatGold(split.guild)} золота`
-            : `В мини РБ: ${formatGold(split.fund)} золота`
-          : source === "prime"
-            ? "70% — казне прайма, 30% — казне гильдии."
-            : "100% — казне мини РБ. Отчисления гильдии нет."}
+        {amount === null
+          ? `Вся сумма поступит в казну «${sourceName(source)}».`
+          : `В казну «${sourceName(source)}» поступит ${formatGold(amount)} зол.`}
       </p>
     </>
   );

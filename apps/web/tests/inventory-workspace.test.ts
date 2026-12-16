@@ -143,7 +143,7 @@ test("auction reservation, partial sale, cancellation, direct buyer and audited 
       "auction",
     );
     await db.exec("reset role");
-    assert.equal(await cash(), "91000");
+    assert.equal(await cash(), "130000");
     await c.as(1);
     await db.query("select public.cancel_inventory_auction($1,2)", [listing]);
     await db.query("select public.cancel_inventory_auction($1,2)", [listing]);
@@ -164,7 +164,7 @@ test("auction reservation, partial sale, cancellation, direct buyer and audited 
     );
     assert.equal((await stock()).quantity_remaining, 4);
     await db.exec("reset role");
-    assert.equal(await cash(), "63000");
+    assert.equal(await cash(), "90000");
     assert.equal(
       await c.scalar(
         "select has_table_privilege('authenticated','public.inventory_auctions','update')",

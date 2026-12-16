@@ -5,12 +5,18 @@ import { randomUUID } from "node:crypto";
 import { memberDatabase, readyForSaleFixture, guild } from "./support/database";
 import { payrollDue, type LifetimePayrollReport } from "../src/lib/payroll";
 import { dashboardPeriod } from "../src/lib/dashboard";
-async function setup() {
+const primeMigration = "202612160061_full_prime_revenue.sql";
+async function setup(legacy = false) {
   const c = await memberDatabase();
   await c.db.exec("create role service_role");
   for (const f of (await readdir("supabase/migrations"))
     .sort()
-    .filter((f) => f.endsWith(".sql") && f > "202610310002_members.sql"))
+    .filter(
+      (f) =>
+        f.endsWith(".sql") &&
+        f > "202610310002_members.sql" &&
+        (!legacy || f < primeMigration),
+    ))
     await c.db.exec(await readFile("supabase/migrations/" + f, "utf8"));
   await readyForSaleFixture(c.db);
   await c.db.query(
@@ -126,11 +132,11 @@ test("lifetime salary: exact 20% qualification, coefficients, both sources, dura
     assert.equal(m.percentage, 20);
     assert.equal(m.eligible, true);
     assert.equal(r.rows.find((r) => r.id === c.members[4])!.eligible, false);
-    assert.equal(m.prime_projection, "70001");
+    assert.equal(m.prime_projection, "100001");
     assert.equal(m.mini_projection, "33336");
     assert.equal(
       r.rows.reduce((n, r) => n + BigInt(r.prime_projection), 0n),
-      210003n,
+      300003n,
     );
     assert.equal(
       r.rows.reduce((n, r) => n + BigInt(r.mini_projection), 0n),
@@ -142,15 +148,15 @@ test("lifetime salary: exact 20% qualification, coefficients, both sources, dura
     r = await c.report();
     m = r.rows.find((r) => r.id === m.id)!;
     assert.equal(payrollDue(m, "prime"), "0");
-    assert.equal(m.prime_paid, "70001");
+    assert.equal(m.prime_paid, "100001");
     assert.equal(payrollDue(m, "mini"), "33336");
     assert.equal(m.mini_paid, "0");
     const cash = await c.scalar<Record<string, string>>(
       "select public.treasury_lifetime_summary()",
     );
-    assert.equal(cash.prime_units, "140002");
+    assert.equal(cash.prime_units, "200002");
     assert.equal(cash.mini_units, "100007");
-    assert.equal(cash.guild_units, "90000");
+    assert.equal(cash.guild_units, "0");
     await c.pay(request, m.id, "prime", old);
     assert.equal(await c.count("salary_payment_requests"), 1);
     assert.equal(await c.count("treasury_payouts"), 1);
@@ -171,12 +177,12 @@ test("lifetime salary: exact 20% qualification, coefficients, both sources, dura
     m = r.rows.find((r) => r.id === m.id)!;
     assert.equal(payrollDue(m, "mini"), "0");
     assert.equal(m.mini_paid, "33336");
-    assert.equal(m.prime_paid, "70001");
+    assert.equal(m.prime_paid, "100001");
     const otherBefore = r.rows.find((r) => r.id === c.members[3])!.prime_fixed;
     await c.sale("prime", 300000);
     r = await c.report();
     m = r.rows.find((r) => r.id === m.id)!;
-    assert.equal(m.prime_paid, "70001");
+    assert.equal(m.prime_paid, "100001");
     assert.ok(BigInt(payrollDue(m, "prime")) > 0n);
     assert.equal(
       r.rows.find((r) => r.id === c.members[3])!.prime_fixed,
@@ -186,10 +192,10 @@ test("lifetime salary: exact 20% qualification, coefficients, both sources, dura
     r = await c.report();
     m = r.rows.find((r) => r.id === m.id)!;
     assert.equal(payrollDue(m, "prime"), "0");
-    assert.ok(BigInt(m.prime_paid) > 70001n);
+    assert.ok(BigInt(m.prime_paid) > 100001n);
     const paidBefore = BigInt(m.prime_paid);
     const firstPayout = await c.scalar<string>(
-      "select p.id from public.treasury_payouts p join public.treasury_awards w on w.id=p.award_id join public.treasury_allocations a on a.id=w.allocation_id join public.treasury_sales s on s.id=a.sale_id where w.membership_id=$1 and s.source='prime' and p.amount_units=70001 limit 1",
+      "select p.id from public.treasury_payouts p join public.treasury_awards w on w.id=p.award_id join public.treasury_allocations a on a.id=w.allocation_id join public.treasury_sales s on s.id=a.sale_id where w.membership_id=$1 and s.source='prime' and p.amount_units=100001 limit 1",
       [m.id],
     );
     await c.db.query(
@@ -198,8 +204,8 @@ test("lifetime salary: exact 20% qualification, coefficients, both sources, dura
     );
     r = await c.report();
     m = r.rows.find((r) => r.id === m.id)!;
-    assert.equal(payrollDue(m, "prime"), "70001");
-    assert.equal(BigInt(m.prime_paid), paidBefore - 70001n);
+    assert.equal(payrollDue(m, "prime"), "100001");
+    assert.equal(BigInt(m.prime_paid), paidBefore - 100001n);
     const countBefore = await c.count("treasury_payouts");
     await c.pay(request, m.id, "prime", old);
     assert.equal(await c.count("treasury_payouts"), countBefore);
@@ -293,7 +299,7 @@ test("lifetime salary: failed payment rolls back allocations, awards, batch, req
           "select public.treasury_lifetime_summary()",
         )
       ).prime_units,
-      "210003",
+      "300003",
     );
     await c.db.exec(
       "reset role;drop trigger fixture_reject_salary on public.treasury_payouts",
@@ -343,7 +349,7 @@ test("lifetime salary preserves payments recorded by the existing period workflo
     );
     let r = await c.report(),
       m = r.rows.find((r) => r.id === c.members[2])!;
-    assert.equal(m.prime_paid, "70001");
+    assert.equal(m.prime_paid, "100001");
     assert.equal(payrollDue(m, "prime"), "0");
     await assert.rejects(
       c.pay(randomUUID(), m.id, "prime", r.signature),
@@ -353,7 +359,7 @@ test("lifetime salary preserves payments recorded by the existing period workflo
     await c.pay(randomUUID(), m.id, "mini_rb", r.signature);
     r = await c.report();
     m = r.rows.find((r) => r.id === m.id)!;
-    assert.equal(m.prime_paid, "70001");
+    assert.equal(m.prime_paid, "100001");
     assert.equal(m.mini_paid, "33336");
     for (const originalRow of original.rows) {
       const current = await c.db.query(
@@ -392,7 +398,7 @@ test("category salary: independent eligibility and automatic sale/void recalcula
     assert.equal(b.mini_eligible, false);
     assert.equal(payrollDue(a, "prime"), "0");
     assert.equal(payrollDue(a, "mini"), "100000");
-    assert.equal(payrollDue(b, "prime"), "70000");
+    assert.equal(payrollDue(b, "prime"), "100000");
     assert.equal(payrollDue(b, "mini"), "0");
     await assert.rejects(
       c.pay(randomUUID(), a.id, "prime", r.signature),
@@ -498,7 +504,7 @@ test("category salary: repair frozen awards preserves payouts and recalculates a
         (n, r) => n + BigInt(payrollDue(r, "prime")) + BigInt(r.prime_paid),
         0n,
       ),
-      210003n,
+      300003n,
     );
     assert.equal(
       r.rows.reduce(
@@ -532,7 +538,7 @@ test("category salary: repair frozen awards preserves payouts and recalculates a
         (n, r) => n + BigInt(payrollDue(r, "prime")) + BigInt(r.prime_paid),
         0n,
       ),
-      210003n,
+      300003n,
     );
   } finally {
     await c.db.close();
@@ -948,13 +954,145 @@ test("failed frozen payout rolls back its ledger writes and retains the same loc
     );
     assert.equal(
       archive.rows.find((r: any) => r.id === c.members[2]).prime_projection,
-      "70001",
+      "100001",
     );
     await c.as(2);
     await assert.rejects(
       c.db.query("select public.salary_statement_report($1)", [id]),
       /FORBIDDEN/,
     );
+  } finally {
+    await c.db.close();
+  }
+});
+
+test("Prime cutover transfers only unused gold, keeps locked wages and credits expense refunds exactly once", async () => {
+  const c = await setup(true);
+  try {
+    const sql = await readFile("supabase/migrations/" + primeMigration, "utf8");
+    const migrate = async () => {
+      await c.db.exec("reset role");
+      await c.db.exec(sql);
+      await c.as(1);
+    };
+    const cash = () =>
+      c.scalar<Record<string, string>>(
+        "select public.treasury_lifetime_summary()",
+      );
+    const member = c.members[2],
+      expense = randomUUID(),
+      statement = randomUUID();
+    const due = async () =>
+      payrollDue(
+        (await c.report()).rows.find((r) => r.id === member)!,
+        "prime",
+      );
+    await c.event([member]);
+    const paidSale = await c.sale("prime", 100000);
+    await c.db.query(
+      "select public.record_treasury_expense($1,30000,'Старый расход')",
+      [expense],
+    );
+    await c.db.query("select public.lock_salary_statement($1,$2)", [
+      statement,
+      (await c.report()).signature,
+    ]);
+    await c.pay(randomUUID(), member, "prime", (await c.report()).signature);
+    const pendingSale = await c.sale("prime", 150000000);
+    await c.sale("mini_rb", 14567);
+    assert.equal((await cash()).prime_units, "105000000");
+    assert.equal((await cash()).guild_units, "45000000");
+    assert.equal(await due(), "0");
+    await migrate();
+    await migrate();
+    const totals = await cash();
+    assert.equal(totals.prime_units, "150000000");
+    assert.equal(totals.guild_units, "0");
+    assert.equal(totals.guild_expense_units, "30000");
+    assert.equal(totals.mini_units, "14567");
+    assert.equal((await c.report()).statement?.id, statement);
+    assert.equal(await due(), "0");
+    assert.equal(await c.count("treasury_payouts"), 1);
+    const split = (id: string) =>
+      c.scalar<string>(
+        "select fund_units || '/' || guild_units || '/' || legacy_guild_units from public.treasury_sales where id=$1",
+        [id],
+      );
+    assert.equal(await split(paidSale), "70000/30000/30000");
+    assert.equal(await split(pendingSale), "150000000/0/45000000");
+    await c.db.query(
+      "select public.close_salary_statement($1,'completed','')",
+      [statement],
+    );
+    assert.equal(await due(), "150000000");
+    const refund = () =>
+      c.db.query("select public.void_treasury_expense($1,'Отмена расхода')", [
+        expense,
+      ]);
+    await refund();
+    await refund();
+    assert.equal((await cash()).prime_units, "150030000");
+    assert.equal((await cash()).guild_units, "0");
+    assert.equal(await due(), "150030000");
+    const fresh = await c.sale("prime", 33333);
+    assert.equal(await split(fresh), "33333/0/0");
+    assert.equal(await due(), "150063333");
+    await c.db.query("select public.void_treasury_sale($1,'Отмена продажи')", [
+      fresh,
+    ]);
+    assert.equal(await due(), "150030000");
+    await c.pay(randomUUID(), member, "prime", (await c.report()).signature);
+    assert.equal((await cash()).prime_units, "0");
+    assert.equal((await cash()).mini_units, "14567");
+    await assert.rejects(
+      c.db.query("select private.transfer_prime_reserve($1)", [guild]),
+      /permission denied/,
+    );
+  } finally {
+    await c.db.close();
+  }
+});
+
+test("Prime cutover keeps a partially spent deduction and ignores a voided sale", async () => {
+  const c = await setup(true);
+  try {
+    await c.event([c.members[2]]);
+    const sale = await c.sale("prime", 100003);
+    await c.db.query(
+      "select public.record_treasury_expense($1,5001,'Частичный расход')",
+      [randomUUID()],
+    );
+    const cancelled = await c.sale("prime", 99999);
+    await c.db.query("select public.void_treasury_sale($1,'Отмена продажи')", [
+      cancelled,
+    ]);
+    await c.db.exec("reset role");
+    await c.db.exec(
+      await readFile("supabase/migrations/" + primeMigration, "utf8"),
+    );
+    assert.equal(
+      await c.scalar(
+        "select fund_units::text from public.treasury_sales where id=$1",
+        [sale],
+      ),
+      "95002",
+    );
+    assert.equal(
+      await c.scalar(
+        "select guild_units::text from public.treasury_sales where id=$1",
+        [cancelled],
+      ),
+      "29999",
+    );
+    assert.equal(
+      await c.scalar(
+        "select count(*)::int from public.audit_log where action='salary.prime_transfer'",
+      ),
+      1,
+    );
+    await c.as(1);
+    const m = (await c.report()).rows.find((r) => r.id === c.members[2])!;
+    assert.equal(payrollDue(m, "prime"), "95002");
   } finally {
     await c.db.close();
   }

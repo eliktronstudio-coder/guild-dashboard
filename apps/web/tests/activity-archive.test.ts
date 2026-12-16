@@ -208,7 +208,7 @@ test("archive preserves stock, sales and paid money; authorization and invalid d
     r = await c.report();
     assert.equal(
       r.rows.find((r) => r.id === c.members[2])!.prime_paid,
-      "70000",
+      "100000",
     );
     assert.equal(
       r.rows.find((r) => r.id === c.members[2])!.attendance_total,

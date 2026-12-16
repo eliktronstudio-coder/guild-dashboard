@@ -25,7 +25,6 @@ import { ActionForm } from "@/components/action-form";
 import {
   allocateSale,
   recordPayout,
-  recordExpense,
   cancelAllocation,
   cancelPayout,
   cancelExpense,
@@ -393,66 +392,32 @@ export async function SettlementPanel({
         </div>
         {pagination("ppage", ppage, payouts.count)}
       </details>
-      <section className="panel section-panel">
-        <h2>Расходы гильдии</h2>
-        <p className="muted">
-          Списываются только из казны гильдии. Прайм, мини РБ и имущество не
-          используются.
-        </p>
-        {permissions.spend && (
-          <details>
-            <summary>Записать расход</summary>
-            <ActionForm action={recordExpense} label="Записать расход">
-              <input type="hidden" name="requestId" value={randomUUID()} />
-              <label>
-                Сумма, золото
-                <input
-                  name="amount"
-                  inputMode="decimal"
-                  pattern="[0-9]+([.,][0-9]{1,4})?"
-                  maxLength={16}
-                  required
-                />
-              </label>
-              <label>
-                Назначение расхода
-                <textarea
-                  name="purpose"
-                  minLength={3}
-                  maxLength={500}
-                  required
-                />
-              </label>
-              <label className="check">
-                <input name="confirm" type="checkbox" required />
-                <span>Подтверждаю фактический расход и его назначение.</span>
-              </label>
-            </ActionForm>
-          </details>
-        )}
-        {!expenses.data?.length && <p className="notice">Расходов пока нет.</p>}
-        <div className="treasury-sales">
-          {((expenses.data ?? []) as ExpenseLog[]).map((x) => (
-            <article className="character-card" key={x.id}>
-              <h3>{formatGold(x.amount_units)} зол.</h3>
-              <p className="caption">{stamp(x.created_at)}</p>
-              <p className="profile-about">{x.purpose}</p>
-              {x.voided_at ? (
-                <p className="notice">Отменено: {x.void_reason}</p>
-              ) : (
-                permissions.spend && (
-                  <CancelRecord
-                    id={x.id}
-                    action={cancelExpense}
-                    description="Проверил возврат золота или ошибочность записи. Подтверждаю восстановление суммы в казне гильдии."
-                  />
-                )
-              )}
-            </article>
-          ))}
-        </div>
-        {pagination("xpage", xpage, expenses.count)}
-      </section>
+      {Boolean(expenses.count) && (
+        <details className="panel section-panel">
+          <summary>История расходов</summary>
+          <div className="treasury-sales">
+            {((expenses.data ?? []) as ExpenseLog[]).map((x) => (
+              <article className="character-card" key={x.id}>
+                <h3>{formatGold(x.amount_units)} зол.</h3>
+                <p className="caption">{stamp(x.created_at)}</p>
+                <p className="profile-about">{x.purpose}</p>
+                {x.voided_at ? (
+                  <p className="notice">Отменено: {x.void_reason}</p>
+                ) : (
+                  permissions.spend && (
+                    <CancelRecord
+                      id={x.id}
+                      action={cancelExpense}
+                      description="Проверил возврат золота или ошибочность записи. При отмене вся сумма вернётся в казну Прайма."
+                    />
+                  )
+                )}
+              </article>
+            ))}
+          </div>
+          {pagination("xpage", xpage, expenses.count)}
+        </details>
+      )}
     </div>
   );
 }
