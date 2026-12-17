@@ -14,7 +14,7 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
-      - name: Check reviewed encounters
+      - name: Save reviewed encounters
         env:
           SSH_KEY: ${{ secrets.TIMEWEB_SSH_PRIVATE_KEY }}
           KNOWN_HOSTS: "200.165.236.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHI/yS3feBcn44XW5y4JDKep+SmRZlR2VxGcL6Rl8KDf"
@@ -73,7 +73,7 @@ jobs:
           if digest!='b4672b982beabf52315d831141f4d3e26e5153f23ada510753302b296c29b8c9' or len(rows)!=3:
               print('XD_ACTIVITY_ERROR manifest_changed')
               sys.exit(1)
-          status=worker("process.argv=['node','reconcile'];await import('./scripts/reconcile-activities.mjs')",records)
+          status=worker("process.argv=['node','reconcile','--apply'];await import('./scripts/reconcile-activities.mjs')",records)
           result=json.loads(status)
           print("XD_ACTIVITY_RECONCILE",json.dumps(result))
           XD_OPS_EOF
