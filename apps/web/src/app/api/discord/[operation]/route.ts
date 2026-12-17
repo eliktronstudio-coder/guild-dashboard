@@ -5,7 +5,9 @@ import {
   discordAdmin,
   discordContext,
 } from "@/lib/discord/server";
-import { parseActivityPayload } from "@/lib/activity-workspace";
+import { createHash } from "node:crypto";
+import { parseActivityPayload, validEvidence } from "@/lib/activity-workspace";
+import { utcInput } from "@/lib/events";
 import { isUuid } from "@/lib/members";
 export const runtime = "nodejs";
 const response = (data: unknown, status = 200) =>
@@ -96,8 +98,73 @@ export async function POST(
           )
         : response(data);
     }
-    if (operation !== "import") return response({ error: "NOT_FOUND" }, 404);
-    if (!isUuid(body.request) || !/^\d{17,22}$/.test(body.message))
+    if (operation !== "lookup" && operation !== "import")
+      return response({ error: "NOT_FOUND" }, 404);
+    if (typeof body.message !== "string" || !/^\d{17,22}$/.test(body.message))
+      return response({ error: "INVALID_INPUT" }, 400);
+    if (operation === "lookup") {
+      const startsAt =
+        typeof body.startsAt === "string" ? utcInput(body.startsAt) : null;
+      const evidence = body.evidence ?? [];
+      if (
+        (body.startsAt != null && !startsAt) ||
+        (body.title != null &&
+          (typeof body.title !== "string" ||
+            !body.title.trim() ||
+            body.title.length > 120)) ||
+        !Array.isArray(evidence) ||
+        evidence.length > 8
+      )
+        return response({ error: "INVALID_INPUT" }, 400);
+      const hashes: string[] = [];
+      for (const item of evidence) {
+        if (item?.kind === "loot") continue;
+        if (
+          item?.kind !== "roster" ||
+          typeof item.image !== "string" ||
+          !validEvidence(item.image)
+        )
+          return response({ error: "INVALID_INPUT" }, 400);
+        hashes.push(createHash("sha256").update(item.image).digest("hex"));
+      }
+      const { data, error } = await discordAdmin().rpc(
+        "discord_import_lookup",
+        {
+          ...context,
+          p_message: body.message,
+          p_starts_at: startsAt,
+          p_title: body.title?.trim() ?? null,
+          p_roster_hashes: hashes,
+        },
+      );
+      if (error) {
+        if (
+          [
+            "FORBIDDEN",
+            "DISCORD_CHANNEL_FORBIDDEN",
+            "DISCORD_CONNECTION_OWNER_UNAVAILABLE",
+          ].includes(error.message)
+        )
+          return response({ error: error.message }, 403);
+        return response({ error: "LOOKUP_FAILED" }, 503);
+      }
+      if (data?.event_id === null && typeof data.conflict === "boolean")
+        return response({ event_id: null, conflict: data.conflict });
+      if (!data?.event_id || !isUuid(data.event_id))
+        return response({ error: "LOOKUP_FAILED" }, 503);
+      return response({
+        event_id: data.event_id,
+        url: `${process.env.APP_ORIGIN}/events/${data.event_id}`,
+        title: data.title,
+        weight: data.weight,
+        startsAt: data.startsAt,
+        archived: data.archived === true,
+      });
+    }
+    if (
+      !isUuid(body.request) ||
+      (body.automatic !== undefined && typeof body.automatic !== "boolean")
+    )
       return response({ error: "INVALID_INPUT" }, 400);
     const parsed = parseActivityPayload(JSON.stringify(body.activity));
     if (!("payload" in parsed))
@@ -106,7 +173,9 @@ export async function POST(
         400,
       );
     const { data, error } = await discordAdmin().rpc(
-      "record_discord_activity",
+      body.automatic
+        ? "record_automatic_discord_activity"
+        : "record_discord_activity",
       {
         ...context,
         p_message: body.message,
@@ -117,6 +186,8 @@ export async function POST(
     if (error) {
       const known = [
         "CATALOG_STALE",
+        "DUPLICATE_ACTIVITY",
+        "ROSTER_EVIDENCE_REQUIRED",
         "REQUEST_CONFLICT",
         "INVALID_ROSTER",
         "DISCORD_CHANNEL_FORBIDDEN",

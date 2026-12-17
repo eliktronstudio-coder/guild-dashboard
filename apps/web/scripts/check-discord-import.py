@@ -1,7 +1,9 @@
 """Isolated production Next admin and bridge API checks; never connects Discord."""
 from pathlib import Path
+from hashlib import sha256
 exec(compile(Path(__file__).with_name('check-command-center.py').read_text().split('fixture=ThreadingHTTPServer')[0],__file__,'exec'))
 SECRET='fixture-discord-bridge-secret-1234567890';settings=None;bindings=[];published=[]
+lookups=[]
 class DiscordFixture(Fixture):
  def send(self,data,status=200):
   raw=json.dumps(data).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
@@ -15,6 +17,13 @@ class DiscordFixture(Fixture):
    return self.send(None)
   if path.endswith('/rpc/discord_runtime'):return self.send(None)
   if path.endswith('/rpc/discord_import_context'):return self.send({'members':[member],'activities':[],'drops':[]})
+  if path.endswith('/rpc/discord_import_lookup'):
+   lookups.append(p)
+   if p['p_channel']!='223456789012345678':return self.send({'message':'DISCORD_CHANNEL_FORBIDDEN'},403)
+   if p['p_message']=='423456789012345678':return self.send({'event_id':EVENT,'title':'Левиафан','weight':150,'startsAt':start[:19],'archived':True,'private':'must not leak'})
+   if p['p_message']=='623456789012345678':return self.send(None)
+   return self.send({'event_id':None,'conflict':bool(p['p_roster_hashes'])})
+  if path.endswith('/rpc/record_automatic_discord_activity'):return self.send({'message':'DUPLICATE_ACTIVITY'},409)
   if path.endswith('/rpc/record_discord_activity'):published.append(p);return self.send(EVENT)
   self.reply()
  def reply(self):
@@ -50,6 +59,27 @@ with tempfile.TemporaryFile() as log:
    assert context.request.post(origin+'/api/discord/context',data={'context':{**ctx,'user':'invalid'}},headers=headers).status==400
    assert context.request.post(origin+'/api/discord/context',data={'context':ctx},headers=headers).status==200
    body={'context':ctx,'request':EVENT,'message':'423456789012345678','activity':{'title':'Левиафан','status':'completed','startsAt':start[:19],'kind':'raid','source':'prime','coefficient':'1','reward':'0','difficulty':'normal','counts':True,'confirmRoster':True,'members':[MEMBER],'guests':[],'evidence':[],'loot':[],'facts':{}}}
+   lookup=origin+'/api/discord/lookup'
+   query={'context':ctx,'message':body['message']}
+   assert context.request.post(lookup,data=query).status==401
+   for invalid in [{'message':'oops'},{'startsAt':'wrong'},{'title':123},{'evidence':[{'kind':'roster','image':'invalid'}]}]:
+    assert context.request.post(lookup,data={**query,**invalid},headers=headers).status==400
+   assert not lookups
+   assert context.request.post(lookup,data={**query,'context':{**ctx,'channel':'523456789012345678'}},headers=headers).status==403
+   r=context.request.post(lookup,data=query,headers=headers)
+   assert r.status==200 and 'no-store' in r.headers['cache-control']
+   assert r.json()=={'event_id':EVENT,'title':'Левиафан','weight':150,'startsAt':start[:19],'archived':True,'url':origin+'/events/'+EVENT}
+   assert context.request.post(lookup,data={**query,'message':'623456789012345678'},headers=headers).status==503
+   query.update({'message':'523456789012345678','title':'Левиафан','startsAt':start[:19]})
+   assert context.request.post(lookup,data=query,headers=headers).json()=={'event_id':None,'conflict':False}
+   image='data:image/jpeg;base64,/9j/4AAQ/9k='
+   query['evidence']=[{'kind':'roster','image':image},{'kind':'loot','image':image}]
+   assert context.request.post(lookup,data=query,headers=headers).json()=={'event_id':None,'conflict':True}
+   assert lookups[-1]['p_roster_hashes']==[sha256(image.encode()).hexdigest()] and image not in json.dumps(lookups)
+   assert lookups[-1]['p_starts_at']==start[:19]+'.000Z'
+   assert context.request.post(origin+'/api/discord/import',data={**body,'automatic':'true'},headers=headers).status==400
+   r=context.request.post(origin+'/api/discord/import',data={**body,'automatic':True},headers=headers)
+   assert r.status==409 and r.json()=={'error':'DUPLICATE_ACTIVITY'} and not published
    r=context.request.post(origin+'/api/discord/import',data=body,headers=headers);assert r.status==200,r.text();assert published[0]['p_payload']['confirm_roster'] is True;assert published[0]['p_payload']['weight']==100
    body['activity']['coefficient']='oops';assert context.request.post(origin+'/api/discord/import',data=body,headers=headers).status==400;assert len(published)==1
    anon=browser.new_context();r=anon.request.get(origin+'/admin/discord');assert ('/login' in r.url or '/login' in r.text()) and 'fixture-service-key' not in r.text();assert not errors,errors;browser.close();print('PASS: responsive private Discord admin, channel settings without per-user binding, bridge authentication/body validation, exact publication payload and anonymous isolation; no Discord API calls',flush=True)

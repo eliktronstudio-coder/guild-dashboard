@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { memberDatabase, guild, id } from "./support/database";
 async function setup() {
   const result = await memberDatabase();
@@ -520,6 +520,225 @@ test("Discord renames preserve membership identity, validate scope, reject colli
       ),
       null,
     );
+  } finally {
+    await db.close();
+  }
+});
+
+test("Discord lookup only links its own source and guards automatic imports under the guild lock", async () => {
+  const { db, as, scalar, members } = await setup();
+  try {
+    const banner = randomUUID(),
+      event = randomUUID(),
+      another = "523456789012345678",
+      thread = "623456789012345678",
+      title = "Test Raid",
+      start = new Date(Date.now() - 86400000).toISOString().slice(0, 19),
+      at = (seconds: number) =>
+        new Date(Date.parse(start + "Z") + 1000 * seconds).toISOString(),
+      image =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jF1sAAAAASUVORK5CYII=",
+      digest = (s: string) => createHash("sha256").update(s).digest("hex");
+    const payload = {
+      title,
+      status: "completed",
+      starts_at: at(0),
+      kind: "raid",
+      source: "prime",
+      banner,
+      banner_version: 1,
+      weight: 150,
+      reward_units: "0",
+      difficulty: "normal",
+      night: false,
+      counts: true,
+      confirm_roster: true,
+      members: [members[1]],
+      guests: [],
+      evidence: [{ id: randomUUID(), kind: "roster", image }],
+      loot: [],
+      facts: {},
+    };
+    const lookup = (
+      id: string,
+      when: string | null = null,
+      name: string | null = null,
+      hashes: string[] = [],
+      target = channel,
+      parent: string | null = null,
+    ) =>
+      scalar("select public.discord_import_lookup($1,$2,$3,$4,$5,$6,$7,$8)", [
+        server,
+        target,
+        parent,
+        user,
+        id,
+        when,
+        name,
+        hashes,
+      ]);
+    const publish = (id: string, e: string, data: typeof payload) =>
+      scalar(
+        "select public.record_automatic_discord_activity($1,$2,null,$3,$4,$5,$6)",
+        [server, channel, user, id, e, data],
+      );
+    const missing = { event_id: null, conflict: false },
+      conflict = { event_id: null, conflict: true };
+    await db.query(
+      "insert into public.guild_activity_banners(id,guild_id,name,weight) values($1,$2,$3,100)",
+      [banner, guild, title],
+    );
+    await as(1);
+    await db.query("select public.save_discord_settings($1,$2,true)", [
+      server,
+      channel,
+    ]);
+    await assert.rejects(lookup(message), /permission denied/);
+    await assert.rejects(publish(message, event, payload), /permission denied/);
+    await db.exec("reset role;set role anon");
+    await assert.rejects(lookup(message), /permission denied/);
+    await db.exec("reset role");
+    await db.query("select set_config('request.jwt.claims',$1,false)", [
+      JSON.stringify({ role: "service_role" }),
+    ]);
+    await db.exec("set role service_role");
+    await assert.rejects(
+      lookup(message, null, null, [], thread),
+      /DISCORD_CHANNEL_FORBIDDEN/,
+    );
+    await assert.rejects(lookup("invalid"), /INVALID_INPUT/);
+    await assert.rejects(lookup(message, null, null, ["bad"]), /INVALID_INPUT/);
+    await assert.rejects(
+      publish(message, event, { ...payload, evidence: [] }),
+      /ROSTER_EVIDENCE_REQUIRED/,
+    );
+    assert.deepEqual(await lookup(message), missing);
+    assert.equal(await publish(message, event, payload), event);
+    assert.equal(await publish(message, event, payload), event);
+    await assert.rejects(
+      publish(message, event, { ...payload, weight: 125 }),
+      /REQUEST_CONFLICT/,
+    );
+    assert.deepEqual(await lookup(message, at(0), title, [digest(image)]), {
+      event_id: event,
+      title,
+      weight: 150,
+      startsAt: start,
+      archived: false,
+    });
+    assert.deepEqual(
+      await lookup(message, null, null, [], thread, channel),
+      missing,
+    );
+    assert.deepEqual(
+      await lookup(another, at(300), "  TEST   raid  "),
+      conflict,
+    );
+    assert.deepEqual(await lookup(another, at(-300), title), conflict);
+    assert.deepEqual(await lookup(another, at(301), title), missing);
+    assert.deepEqual(await lookup(another, at(0), "Another Boss"), missing);
+    assert.deepEqual(
+      await lookup(another, null, null, [digest(image)]),
+      conflict,
+    );
+    assert.equal(
+      await scalar(
+        "select nullif(current_setting('xd.discord_actor',true),'')",
+      ),
+      null,
+    );
+    // A different message with identical evidence is still a duplicate, even
+    // hours later. Similarly a new screenshot of the same nearby raid needs review.
+    await assert.rejects(
+      publish(another, randomUUID(), { ...payload, starts_at: at(3600) }),
+      /DUPLICATE_ACTIVITY/,
+    );
+    const newEvidence = [
+      {
+        id: randomUUID(),
+        kind: "roster",
+        image: "data:image/jpeg;base64,/9j/4AAQ/9k=",
+      },
+    ];
+    await assert.rejects(
+      publish(another, randomUUID(), { ...payload, evidence: newEvidence }),
+      /DUPLICATE_ACTIVITY/,
+    );
+    await db.exec("reset role");
+    assert.equal(
+      await scalar("select count(*)::int from public.discord_imports"),
+      1,
+    );
+    assert.equal(await scalar("select count(*)::int from public.events"), 1);
+
+    // A website-only activity also conflicts, while loot and other guilds do not.
+    const otherGuild = randomUUID(),
+      otherMember = randomUUID();
+    await db.query(
+      "insert into public.guilds(id,slug,name) values($1,'elsewhere','Other')",
+      [otherGuild],
+    );
+    await db.query(
+      "insert into public.memberships(id,guild_id,user_id,nickname) values($1,$2,$3,'User')",
+      [otherMember, otherGuild, id(1)],
+    );
+    for (const [g, member] of [
+      [guild, members[1]],
+      [otherGuild, otherMember],
+    ]) {
+      const e = randomUUID();
+      await db.query(
+        "insert into public.events(id,guild_id,title,kind,starts_at,organizer_id,status) values($1,$2,$3,'raid',$4,$5,'completed')",
+        [e, g, g === guild ? "Local" : "Other", at(3600), member],
+      );
+      await db.query(
+        "insert into public.activity_evidence(id,guild_id,event_id,kind,image) values($1,$2,$3,$4,$5)",
+        [
+          randomUUID(),
+          g,
+          e,
+          g === guild ? "loot" : "roster",
+          newEvidence[0].image,
+        ],
+      );
+    }
+    await db.exec("set role service_role");
+    assert.deepEqual(
+      await lookup(another, at(3600), "Other", [digest(newEvidence[0].image)]),
+      missing,
+    );
+    assert.deepEqual(await lookup(another, at(3600), "Local"), conflict);
+
+    // The existing explicit manual pathway can confirm a real second activity.
+    const manual = randomUUID();
+    assert.equal(
+      await scalar(
+        "select public.record_discord_activity($1,$2,null,$3,$4,$5,$6)",
+        [
+          server,
+          channel,
+          user,
+          another,
+          manual,
+          { ...payload, evidence: newEvidence },
+        ],
+      ),
+      manual,
+    );
+    assert.deepEqual(
+      await lookup(thread, null, null, [digest(newEvidence[0].image)]),
+      conflict,
+    );
+    await db.exec("reset role");
+    await db.query("update public.events set deleted_at=now() where id=$1", [
+      manual,
+    ]);
+    await db.exec("set role service_role");
+    assert.deepEqual(await lookup(another), conflict);
+    await db.exec(
+      "reset role;update public.discord_settings set enabled=false;set role service_role",
+    );
+    await assert.rejects(lookup(message), /DISCORD_CHANNEL_FORBIDDEN/);
   } finally {
     await db.close();
   }

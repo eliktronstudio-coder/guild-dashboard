@@ -8,6 +8,11 @@ import {
   FileUploadBuilder,
 } from "discord.js";
 import { reviewReady, readingSuggestions } from "./matching.mjs";
+import {
+  inferActivity,
+  reviewReason,
+  isScreenshot,
+} from "./automatic-activity.mjs";
 import { safeError } from "./site.mjs";
 import {
   recognizeLoot,
@@ -535,6 +540,40 @@ export function reviewText(d) {
     ),
   ].join("\n");
 }
+function sameSource(d, message) {
+  const files = [...message.attachments.values()].filter(isScreenshot);
+  return (
+    message.id === d.message &&
+    message.author.id === d.owner &&
+    !message.author.bot &&
+    !message.webhookId &&
+    message.guildId === d.context.server &&
+    message.channelId === d.context.channel &&
+    files.length === d.attachments.length &&
+    files.every(
+      (file, i) =>
+        file.id === d.attachments[i].id && file.name === d.attachments[i].name,
+    )
+  );
+}
+export function restoreSaved(d, event) {
+  if (
+    !event?.event_id ||
+    !event.url ||
+    !event.title ||
+    !event.startsAt ||
+    !Number.isInteger(event.weight)
+  )
+    throw Error("LOOKUP_FAILED");
+  d.event = event;
+  d.alreadySaved = true;
+  d.startsAt = event.startsAt;
+  d.publication = {
+    activity: { title: event.title, coefficient: event.weight / 100 },
+  };
+  d.savedAt ??= new Date().toISOString();
+  return d;
+}
 export function renderDraft(d) {
   let content;
   if (d.event) {
@@ -565,8 +604,20 @@ export function renderDraft(d) {
             timeZone: "Europe/Moscow",
           }).format(sourceDate) + " (МСК)"
         : "не указана";
+    const details = d.alreadySaved
+      ? d.event.archived
+        ? "Активность в архиве."
+        : "Ссылка на ранее сохранённую активность."
+      : (d.rosterOnly
+          ? "Состав сохранён без дропа. Дроп можно добавить позже в карточке активности.\n"
+          : "") +
+        (d.autoSaved
+          ? "Состав добавлен автоматически."
+          : d.nicknameMemoryFailed
+            ? "Память ников временно недоступна."
+            : "Подтверждённые ники добавлены в память бота.");
     return {
-      content: `Активность сохранена: ${d.event.url}\nНазвание: ${d.publication?.activity.title ?? d.activity?.name ?? "не указано"}\nКоэффициент: ${coefficient}\nДата создания: ${created}\n${d.rosterOnly ? "Состав сохранён без дропа. Дроп можно добавить позже в карточке активности.\n" : ""}${d.nicknameMemoryFailed ? "Память ников временно недоступна." : "Подтверждённые ники добавлены в память бота."}`,
+      content: `Активность сохранена: ${d.event.url}\nНазвание: ${d.publication?.activity.title ?? d.activity?.name ?? "не указано"}\nКоэффициент: ${coefficient}\nДата создания: ${created}\n${details}`,
       components: [],
       embeds: [],
       attachments: [],
@@ -599,7 +650,8 @@ export function renderDraft(d) {
   }
   return {
     content: truncate(
-      (d.recognitionNotices ?? []).join("\n") +
+      (d.autoNotice ? d.autoNotice + "\n" : "") +
+        (d.recognitionNotices ?? []).join("\n") +
         "\n" +
         (d.step === "review"
           ? [
@@ -692,16 +744,224 @@ export class ImportWorkflow {
     });
     this.locks = new Set();
   }
-  async start(interaction, message, { automatic = false, draftId } = {}) {
+  async publish(d, actor, { automatic = false } = {}) {
+    if (
+      d.step !== "confirm" ||
+      !reviewReady(d, {
+        rosterOnly: d.rosterOnly === true,
+        allowPendingLoot: true,
+      })
+    )
+      throw Error("ROSTER_CONFIRMATION_REQUIRED");
+    // Preserve the identical payload for retries after a lost response.
+    if (!d.publication) {
+      for (const item of d.loot.items) d.lootRequests[item.id] ??= randomUUID();
+      d.publication = {
+        context: d.context,
+        message: d.message,
+        request: d.request,
+        activity: {
+          title: d.activity.name,
+          status: "completed",
+          startsAt: d.startsAt,
+          kind: d.mode,
+          source: d.source,
+          banner: d.activity.id,
+          bannerVersion: d.activity.version,
+          coefficient: (activityWeight(d) / 100).toFixed(2),
+          reward: "0",
+          difficulty: "normal",
+          night: false,
+          counts: true,
+          confirmRoster: true,
+          members: d.roster.members.map((m) => m.id),
+          guests: d.roster.guests,
+          description: activityDescription(d),
+          evidence: d.rosterOnly
+            ? d.evidence.filter((e) => e.kind === "roster")
+            : d.evidence,
+          loot: d.rosterOnly
+            ? []
+            : d.loot.items.map((item) => ({
+                id: item.id,
+                version: item.version,
+                quantity: item.quantity,
+                request_id: d.lootRequests[item.id],
+              })),
+          facts: {},
+        },
+      };
+      this.store.put(d);
+    }
+    const event = await this.site("import", {
+      ...(automatic ? { automatic: true } : {}),
+      ...d.publication,
+      context: { ...d.publication.context, user: actor },
+    });
+    if (!event?.event_id || !event.url) throw Error("IMPORT_FAILED");
+    d.event = event;
+    d.savedAt ??= new Date().toISOString();
+    if (automatic) {
+      d.autoSaved = true;
+      this.store.put(d);
+      return;
+    }
+    try {
+      this.store.rememberNicknames?.({
+        scope: d.context.server,
+        id: "event:" + d.event.event_id,
+        source: d.message,
+        actor,
+        names: confirmedNames(d),
+        corrections: confirmedExamples(d),
+      });
+    } catch {
+      d.nicknameMemoryFailed = true;
+    }
+  }
+  // The same preflight is used by live posts and explicitly reviewed history.
+  async lookup(d, actor, exactOnly = false) {
+    const result = await this.site("lookup", {
+      context: { ...d.context, user: actor },
+      message: d.message,
+      ...(exactOnly
+        ? {}
+        : {
+            startsAt: d.startsAt,
+            title: d.activity.name,
+            evidence: d.evidence.filter((e) => e.kind === "roster"),
+          }),
+    });
+    if (result?.event_id) {
+      restoreSaved(d, result);
+      return true;
+    }
+    if (result?.event_id !== null || typeof result.conflict !== "boolean")
+      throw Error("LOOKUP_FAILED");
+    if (result.conflict) throw Error("DUPLICATE_ACTIVITY");
+    return false;
+  }
+  async publishAutomatic(d, actor) {
+    if (
+      !actor ||
+      !d.rosterOnly ||
+      !d.evidence?.some((e) => e.kind === "roster")
+    )
+      throw Error("ROSTER_EVIDENCE_REQUIRED");
+    if (await this.lookup(d, actor)) return;
+    d.step = "confirm";
+    try {
+      await this.publish(d, actor, { automatic: true });
+    } catch (error) {
+      // A committed write may have lost its HTTP response. Trust only the
+      // site's exact message mapping, never a title or an image match.
+      if (await this.lookup(d, actor, true).catch(() => false)) return;
+      throw error;
+    }
+  }
+  async autoSelect(d, { actor, caption }) {
+    const selected = inferActivity({
+      content: caption,
+      filename: d.attachments[0]?.name,
+      activities: d.catalog.activities,
+    });
+    if (!selected) {
+      d.autoNotice =
+        "Укажите название активности в подписи к скрину или выберите его ниже.";
+      return;
+    }
+    const { activity, mode, source, weight } = selected;
+    Object.assign(d, {
+      activity,
+      mode,
+      source,
+      coefficientWeight: weight,
+      automaticNeedsChoice: false,
+      step: "review",
+    });
+    d.autoNotice = reviewReason(d);
+    if (d.autoNotice) return;
+    d.rosterOnly = true;
+    try {
+      if (this.fetchMessage) {
+        const source = await this.fetchMessage(d.context, d.message);
+        if (
+          !sameSource(d, source) ||
+          (source.content?.trim() ?? "") !== (d.originalCaption ?? "")
+        )
+          throw Error("SOURCE_CHANGED");
+      }
+      await this.publishAutomatic(d, actor);
+    } catch (error) {
+      d.step = "review";
+      d.autoNotice = safeError(error);
+      d.rosterOnly = false;
+      delete d.publication;
+    }
+  }
+  async applyCaption({ id, original, caption, actor, edit }) {
+    if (this.locks.has(id)) return;
+    this.locks.add(id);
+    try {
+      const d = this.store.get(id);
+      if (
+        !sameSource(d, original) ||
+        !d.automaticReply ||
+        !d.automaticNeedsChoice ||
+        !d.analyzed ||
+        d.event ||
+        d.manuallyEdited ||
+        d.activity ||
+        d.step !== "choose"
+      )
+        return;
+      const fresh = await this.site("context", {
+        context: { ...d.context, user: actor },
+      });
+      // Re-match the cached readings. A new player, alias or rename can turn
+      // an old guest/prefix into a different or ambiguous account.
+      const current = recognizeIndependentRoster(
+        d.recognitionWords,
+        fresh.members,
+        {
+          recall: (reading) =>
+            this.store.recallNickname?.(d.context.server, reading) ?? {},
+        },
+      );
+      const changes = current.readings.some((r, i) => {
+        const before = d.roster.readings?.[i];
+        return (
+          !before || before.memberId !== r.memberId || before.name !== r.name
+        );
+      });
+      d.roster = current;
+      d.catalog = fresh;
+      d.originalCaption = original.content?.trim() ?? "";
+      if (changes) {
+        d.autoNotice = "Состав сайта изменился. Проверьте ники вручную.";
+        d.manuallyEdited = true;
+      } else {
+        await this.autoSelect(d, { actor, caption });
+        if (d.automaticNeedsChoice) return;
+      }
+      this.store.put(d);
+      await edit(renderDraft(d));
+    } finally {
+      this.locks.delete(id);
+    }
+  }
+  async start(
+    interaction,
+    message,
+    { automatic = false, draftId, actor, replyId } = {},
+  ) {
     if (!interaction.deferred) await interaction.deferReply({ flags: 64 });
     try {
       const context = contextFor(message, interaction.user.id),
         catalog = await this.site("context", { context });
       if (!catalog.activities.length) throw Error("EMPTY_CATALOG");
       const attachments = [...message.attachments.values()].filter(
-        (a) =>
-          /^image\/(png|jpe?g|webp)$/i.test(a.contentType ?? "") ||
-          /\.(png|jpe?g|webp)$/i.test(a.name ?? ""),
+        isScreenshot,
       );
       if (attachments.length > 10) throw Error("TOO_MANY_IMAGES");
       if (attachments.some((a) => a.size > 12 * 1024 * 1024))
@@ -716,6 +976,12 @@ export class ImportWorkflow {
         content: "",
         screensOnly: true,
         automaticNeedsChoice: automatic,
+        ...(automatic && actor && replyId
+          ? {
+              automaticReply: replyId,
+              originalCaption: message.content?.trim() ?? "",
+            }
+          : {}),
         recognitionNotices: draftId
           ? [
               "Старый разбор был удалён. Исходные скрины подхвачены в этом же сообщении; выберите параметры и распознайте их заново. Удалённые ручные правки недоступны.",
@@ -738,14 +1004,33 @@ export class ImportWorkflow {
         lootRequests: {},
       };
       this.store.put(d);
+      if (d.automaticReply) this.store.linkAutomaticDraft(d);
+      if (automatic && actor) {
+        // Skip recognition altogether when a reply was lost after a prior
+        // import. A failed check must never create a second automatic write.
+        try {
+          if (await this.lookup(d, actor, true)) {
+            this.store.put(d);
+            return await interaction.editReply(renderDraft(d));
+          }
+        } catch (error) {
+          d.autoNotice = safeError(error);
+          d.manuallyEdited = true;
+          this.store.put(d);
+          actor = undefined;
+        }
+      }
       if (automatic)
-        await this.handle({ ...interaction, customId: `xd:${d.id}:analyze` });
+        await this.handle(
+          { ...interaction, customId: `xd:${d.id}:analyze` },
+          { actor, caption: message.content ?? "" },
+        );
       else await interaction.editReply(renderDraft(d));
     } catch (e) {
       await interaction.editReply({ content: safeError(e), components: [] });
     }
   }
-  async handle(interaction) {
+  async handle(interaction, auto = null) {
     const [, id, action, targetKey, targetItem] =
       interaction.customId.split(":");
     let d,
@@ -994,6 +1279,10 @@ export class ImportWorkflow {
       }
       this.locks.add(id);
       acquired = true;
+      if (!auto) {
+        d.manuallyEdited = true;
+        delete d.autoNotice;
+      }
       d.lastEditedBy = interaction.user.id;
       if (d.context) d.context.user = interaction.user.id;
       await interaction.deferUpdate();
@@ -1227,6 +1516,8 @@ export class ImportWorkflow {
         });
         const fresh = await this.site("context", { context: d.context });
         if (Array.isArray(fresh?.members)) d.catalog.members = fresh.members;
+        if (auto && Array.isArray(fresh?.activities))
+          d.catalog.activities = fresh.activities;
         d.recognitionNotices =
           d.screensOnly && d.rosterAnalyzed ? (d.recognitionNotices ?? []) : [];
         const knownNames = this.store.knownNicknames?.(d.context.server) ?? [];
@@ -1343,6 +1634,8 @@ export class ImportWorkflow {
         );
         d.analyzed = true;
         d.step = d.automaticNeedsChoice ? "choose" : "review";
+        if (auto?.actor && d.automaticNeedsChoice)
+          await this.autoSelect(d, auto);
       } else if (action === "retryVision") {
         const pending = d.roster.readings.filter(
           (r) => r.pending && r.engine === "gpt" && r.box,
@@ -1635,79 +1928,23 @@ export class ImportWorkflow {
         d.step = "confirm";
       } else if (action === "backreview") d.step = "review";
       else if (action === "publish") {
-        if (
-          d.step !== "confirm" ||
-          !reviewReady(d, {
-            rosterOnly: d.rosterOnly === true,
-            allowPendingLoot: true,
-          })
-        )
-          throw Error("ROSTER_CONFIRMATION_REQUIRED");
-        // Preserve the identical payload for retries after a lost response.
-        if (!d.publication) {
-          for (const item of d.loot.items)
-            d.lootRequests[item.id] ??= randomUUID();
-          d.publication = {
-            context: d.context,
-            message: d.message,
-            request: d.request,
-            activity: {
-              title: d.activity.name,
-              status: "completed",
-              startsAt: d.startsAt,
-              kind: d.mode,
-              source: d.source,
-              banner: d.activity.id,
-              bannerVersion: d.activity.version,
-              coefficient: (activityWeight(d) / 100).toFixed(2),
-              reward: "0",
-              difficulty: "normal",
-              night: false,
-              counts: true,
-              confirmRoster: true,
-              members: d.roster.members.map((m) => m.id),
-              guests: d.roster.guests,
-              description: activityDescription(d),
-              evidence: d.rosterOnly
-                ? d.evidence.filter((e) => e.kind === "roster")
-                : d.evidence,
-              loot: d.rosterOnly
-                ? []
-                : d.loot.items.map((item) => ({
-                    id: item.id,
-                    version: item.version,
-                    quantity: item.quantity,
-                    request_id: d.lootRequests[item.id],
-                  })),
-              facts: {},
-            },
-          };
-          this.store.put(d);
-        }
-        d.event = await this.site("import", {
-          ...d.publication,
-          context: { ...d.publication.context, user: interaction.user.id },
-        });
-        d.savedAt ??= new Date().toISOString();
-        try {
-          this.store.rememberNicknames?.({
-            scope: d.context.server,
-            id: "event:" + d.event.event_id,
-            source: d.message,
-            actor: interaction.user.id,
-            names: confirmedNames(d),
-            corrections: confirmedExamples(d),
-          });
-        } catch {
-          d.nicknameMemoryFailed = true;
-        }
+        await this.publish(d, interaction.user.id);
       } else throw Error("INVALID_INPUT");
-      if (d.analyzed && ["images", "reviewNames", "backreview"].includes(action))
+      if (
+        d.analyzed &&
+        ["images", "reviewNames", "backreview"].includes(action)
+      )
         refreshExactRoster(d);
-      if (action !== "publish") delete d.publication;
+      if (action !== "publish" && !d.event) delete d.publication;
       this.store.put(d);
       await interaction.editReply(renderDraft(d));
     } catch (e) {
+      if (auto && acquired) {
+        const stored = this.store.get(id);
+        if (!stored.event) stored.autoNotice = safeError(e);
+        await interaction.editReply(renderDraft(stored)).catch(() => {});
+        return;
+      }
       const sourceMessage = interaction.message?.reference?.messageId;
       const payload = {
         content: safeError(e),
