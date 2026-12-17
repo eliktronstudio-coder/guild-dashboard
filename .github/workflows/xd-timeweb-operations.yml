@@ -14,7 +14,7 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
-      - name: Read back recognition settings and review cached results offline
+      - name: Compare stored recognition with reviewed attendance without changing any messages
         env:
           SSH_KEY: ${{ secrets.TIMEWEB_SSH_PRIVATE_KEY }}
           KNOWN_HOSTS: "200.165.236.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHI/yS3feBcn44XW5y4JDKep+SmRZlR2VxGcL6Rl8KDf"
@@ -83,6 +83,11 @@ jobs:
           const path=join(process.env.XD_DISCORD_STATE??"/var/lib/xd-discord-bot","drafts.sqlite");
           const db=new DatabaseSync(path,{readOnly:true});
           const cfg=visionConfig(),results={monthlyUSD:cfg.monthlyMicros/1000000,daily:cfg.daily,reviewed:0,named:0,correctNames:0,matchingSource:0,clear:0,matchingRoster:0,allClearAndMatching:0,incomplete:0,changedChoices:0};
+          const raw=(x)=>String(x??"").trim().normalize('NFKC').toLowerCase().replace(/[.…_-]+$/g,'');
+          const count=(o,name,amount=1)=>o[name]=(o[name]??0)+amount;
+          const {draftStore}=await import('./src/store.mjs');
+          const known=draftStore(process.env.XD_DISCORD_STATE??"/var/lib/xd-discord-bot");
+          results.failures={};results.hist={};results.totals={};results.experiments={};
           const captions=new Map(params.captions.map(v=>[v.message_id,v.info?.title]));
           const seen=new Set();
           for(const row of db.prepare("select payload from drafts where json_type(payload,'$.recognitionWords')='array' order by updated desc").iterate()){
@@ -99,9 +104,50 @@ jobs:
              if(choice.source===orig.source)results.matchingSource++;
              if(choice.activity.name!==orig.title || choice.source!==orig.source || Number(orig.coefficient)!==choice.weight/100)results.changedChoices++;
            }
-           const roster=recognizeIndependentRoster(d.recognitionWords,cat.members);
+           const roster=recognizeIndependentRoster(d.recognitionWords,cat.members,{recall:r=>known.recallNickname(server,r)});
+           const expected=new Set(orig.members), desired=orig.members.length+(orig.guests?.length??0);
+           const miss=roster.readings.filter(r=>r.pending);
+           count(results.hist,miss.length);
+           count(results.totals,'cells',roster.readings.length);
+           count(results.totals,'finalMembers',orig.members.length);
+           count(results.totals,'finalGuests',orig.guests.length);
+           count(results.totals,'sameSize',desired===roster.readings.length?1:0);
+           count(results.totals,'moreCells',desired<roster.readings.length?1:0);
+           for(const r of roster.readings){
+             if(!r.verifiedCell)count(results.totals,'notACell');
+             if(r.uncertain)count(results.totals,'uncertain');
+             if(r.truncated)count(results.totals,'truncated');
+             if(!r.unbiased)count(results.totals,'biased');
+             if(!r.visible)count(results.totals,'blank');
+             if(r.engine!=="gpt")count(results.totals,'notGpt');
+             if(r.memberId && !expected.has(r.memberId))count(results.totals,'memberNotConfirmed');
+             if(r.pending && r.uncertain)count(results.totals,'uncertainPending');
+             if(r.pending && r.truncated)count(results.totals,'truncatedPending');
+             if(r.pending)count(results.totals,'pending');
+           }
+           const same=ids=>[...new Set(ids)].sort().join()===orig.members.slice().sort().join();
+           for(const k of [2,3,4,5,6,8,12]){
+              const selected=[],missing=[];
+              for(const r of roster.readings){
+                if(r.memberId){selected.push(r.memberId);continue}
+                if(!r.pending)continue;
+                const key=raw(r.visible);
+                const matches=cat.members.filter(m=>[m.nickname,...m.aliases].some(n=>raw(n).startsWith(key)));
+                if(key.length>=k && r.truncated &&matches.length===1)selected.push(matches[0].id)
+                else missing.push(r)
+              }
+              const e=results.experiments[k]??={};
+              count(e,"full",same(selected)?1:0);
+              count(e,"pass",!missing.length?1:0);
+              count(e,"passMatch",!missing.length&&same(selected)?1:0);
+              count(e,"wrong",selected.filter(id=>!expected.has(id)).length);
+              count(e,"missing",missing.length);
+              count(e,"miss1",missing.length===1?1:0);
+              count(e,"miss2",missing.length===2?1:0);
+           }
+          
            const reason=reviewReason({lootImages:[],loot:{items:[],unresolved:[]},roster,rosterAnalyzed:true,visionFailed:d.visionFailed,evidence:[{kind:"roster"}]});
-           if(reason){results.incomplete++;continue}
+           if(reason){count(results.failures,reason.slice(0,24));results.incomplete++;continue}
            results.clear++;
            const ids=roster.members.map(m=>m.id).sort();
            if(ids.join()===orig.members.slice().sort().join()){
@@ -109,7 +155,7 @@ jobs:
               if(choice?.activity.name===orig.title && choice.source===orig.source && Number(orig.coefficient)===choice.weight/100)results.allClearAndMatching++;
            }
           }
-          db.close();
+          db.close();known.close();
           console.log(JSON.stringify(results));""",info)
           print("XD_ACTIVITY_CACHED_REPLAY",json.dumps(json.loads(summary)))
           XD_OPS_EOF
