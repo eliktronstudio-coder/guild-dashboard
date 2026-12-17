@@ -6,7 +6,8 @@ import { memberDatabase, readyForSaleFixture, guild } from "./support/database";
 import { payrollDue, type LifetimePayrollReport } from "../src/lib/payroll";
 import { dashboardPeriod } from "../src/lib/dashboard";
 const primeMigration = "202612160061_full_prime_revenue.sql";
-async function setup(legacy = false) {
+const miniMigration = "202612170063_mini_boss_attendance.sql";
+async function setup(legacy: boolean | "beforeMini" = false) {
   const c = await memberDatabase();
   await c.db.exec("create role service_role");
   for (const f of (await readdir("supabase/migrations"))
@@ -15,7 +16,8 @@ async function setup(legacy = false) {
       (f) =>
         f.endsWith(".sql") &&
         f > "202610310002_members.sql" &&
-        (!legacy || f < primeMigration),
+        (!legacy ||
+          f < (legacy === "beforeMini" ? miniMigration : primeMigration)),
     ))
     await c.db.exec(await readFile("supabase/migrations/" + f, "utf8"));
   await readyForSaleFixture(c.db);
@@ -29,15 +31,17 @@ async function setup(legacy = false) {
     weight = 100,
     source = "prime",
     when = date + "T12:00:00Z",
+    title = source === "prime" ? "Анталлон" : "АГЛ",
+    kind = "raid",
   ) {
     await c.as(1);
     await c.db.query("select public.record_activity($1,$2::jsonb)", [
       randomUUID(),
       JSON.stringify({
-        title: source === "prime" ? "Анталлон" : "АГЛ",
+        title,
         starts_at: when,
         status: "completed",
-        kind: "raid",
+        kind,
         source,
         weight,
         reward_units: null,
@@ -1093,6 +1097,61 @@ test("Prime cutover keeps a partially spent deduction and ignores a voided sale"
     await c.as(1);
     const m = (await c.report()).rows.find((r) => r.id === c.members[2])!;
     assert.equal(payrollDue(m, "prime"), "95002");
+  } finally {
+    await c.db.close();
+  }
+});
+
+test("already saved Mini bosses reclassify live attendance and salary, with previous payments intact", async () => {
+  const c = await setup("beforeMini");
+  try {
+    const a = c.members[2],
+      b = c.members[3];
+    await c.event([b], 100, "prime");
+    await c.event([b], 50, "mini_rb");
+    await c.event([a], 100, "mini_rb", undefined, "Разъярённая Секехмет");
+    await c.event([a], 100, "mini_rb", undefined, "Разъярённый Морфеос", "pvp");
+    await c.event([b], 50, "mini_rb", undefined, "Разъярённая Марли");
+    await c.sale("mini_rb", 100000);
+    await c.sale("prime", 200000);
+    const before = await c.report();
+    const old = before.rows.find((r) => r.id === a)!;
+    assert.equal(old.prime_total, 4);
+    assert.equal(old.mini_total, 1);
+    assert.equal(old.mini_eligible, false);
+    await c.pay(randomUUID(), b, "prime", before.signature);
+    const payments = async () =>
+      (await c.db.query("select * from public.treasury_payouts order by id"))
+        .rows;
+    const paid = await payments();
+    assert.ok(paid.length > 0);
+    await c.db.exec("reset role");
+    await c.db.exec(
+      await readFile("supabase/migrations/" + miniMigration, "utf8"),
+    );
+    await c.as(1);
+    const after = await c.report(),
+      updated = after.rows.find((r) => r.id === a)!;
+    assert.equal(updated.prime_total, 1);
+    assert.equal(updated.mini_total, 4);
+    assert.equal(updated.mini_present, 2);
+    assert.equal(updated.prime_percentage, 0);
+    assert.equal(updated.mini_percentage, 67);
+    assert.equal(updated.prime_eligible, false);
+    assert.equal(updated.mini_eligible, true);
+    assert.equal(payrollDue(updated, "prime"), "0");
+    assert.ok(BigInt(payrollDue(updated, "mini")) > 0n);
+    const breakdown = await c.scalar<any>(
+      "select public.salary_breakdown($1)",
+      [a],
+    );
+    assert.equal(
+      breakdown.activities.filter(
+        (e: { source: string }) => e.source === "mini_rb",
+      ).length,
+      4,
+    );
+    assert.deepEqual(await payments(), paid);
   } finally {
     await c.db.close();
   }

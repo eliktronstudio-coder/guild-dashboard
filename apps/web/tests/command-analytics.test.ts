@@ -227,3 +227,40 @@ test("guild join calendar date supplies each player's own weighted denominator",
   assert.equal(rows[0].miniAvailable, 2);
   assert.equal(rows[1].miniAvailable, 3);
 });
+
+test("the three Mini RB bosses use their saved weights even on a legacy PvP raid", () => {
+  const events = [
+    {
+      ...event,
+      id: "cat",
+      activity_banner_name: "Разъярённая Секехмет",
+      activity_weight: 100,
+    },
+    {
+      ...event,
+      id: "morph",
+      title: "Разъярённый Морфеос",
+      kind: "pvp",
+      activity_weight: 100,
+    },
+    { ...event, id: "marley", title: "Разъярённая Марли", activity_weight: 50 },
+    { ...event, id: "pvp", title: "Алтарь", kind: "pvp", activity_weight: 100 },
+    { ...event, id: "other", title: "Марлин", activity_weight: 100 },
+  ];
+  const logs = [
+    fact("a", "present", events[0]),
+    fact("a", "present", events[2]),
+    fact("a", "present", events[3]),
+  ];
+  const summary = summarizeAttendance(logs, members, "", new Date(), events);
+  assert.equal(summary.rows[0].mini, 60);
+  assert.equal(summary.rows[0].prime, 50);
+  assert.equal(
+    summarizeAttendance(logs, members, "Мини-РБ", new Date(), events).events,
+    3,
+  );
+  assert.equal(
+    summarizeAttendance(logs, members, "Прайм", new Date(), events).events,
+    2,
+  );
+});
