@@ -14,7 +14,7 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
-      - name: Check ambiguous raid readings against confirmed names privately
+      - name: Check application release and Discord link consistency
         env:
           SSH_KEY: ${{ secrets.TIMEWEB_SSH_PRIVATE_KEY }}
           KNOWN_HOSTS: "200.165.236.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHI/yS3feBcn44XW5y4JDKep+SmRZlR2VxGcL6Rl8KDf"
@@ -53,10 +53,15 @@ jobs:
               return run(['bash','-c','set -eu; set -a; . /etc/xd-discord-bot.env; set +a; exec runuser -u xd-discord --preserve-environment -- node --no-warnings --input-type=module -e "$1"','xd',code],stdin,'/var/www/xd-discord-bot/current',900)
           
           from pathlib import Path
-          rev='1168a3cb564e689ed66472fec558ecb373bbb22f'
+          rev='0b37df3fa1d87f463b2cb239788dc6cad4d739a7'
           def ready():
               return all(Path(fn).read_text().strip()==rev for fn in ('/var/lib/xd-guild-deploy/deployed','/var/lib/xd-discord-bot/deployed'))
           
+          if not ready():
+              deploy=sp.run(['systemctl','start','xd-guild-deploy.service'],capture_output=True,timeout=810)
+              if deploy.returncode:
+                  print('XD_BOT_RELEASE deployment-failed')
+                  sys.exit(1)
           for s in ('xd-guild','xd-discord-bot','xd-guild-deploy.timer'):
               if sp.run(['systemctl','is-active','--quiet',s]).returncode:
                   print('XD_BOT_RELEASE inactive',s)
@@ -66,53 +71,32 @@ jobs:
               sys.exit(1)
           print('XD_BOT_RELEASE',rev,'active')
           
-          info=webData("const settings=await sq('discord_settings?select=application_id&channel_id=eq.1569344796189790299');const captions=await sq('xd_roster_reconciliation_20261216?select=message_id,info');console.log(JSON.stringify({application:settings[0].application_id,captions}))")
-          samples=worker(r"""const {readFileSync}=await import('node:fs');
-          const {DatabaseSync}=await import('node:sqlite');
-          const {join}=await import('node:path');
-          const {visionConfig}=await import('./src/vision-budget.mjs');
-          const {recognizeIndependentRoster}=await import('./src/recognition.mjs');
-          const {inferActivity,reviewReason}=await import('./src/automatic-activity.mjs');
+          info=webData("const all=await sq('discord_imports?select=message_id,event_id&channel_id=eq.1569344796189790299');const a=await sq('xd_roster_reconciliation_20261216?select=message_id,decision&order=posted_at.asc,message_id.asc');console.log(JSON.stringify({all,before:a.map(r=>r.message_id),check:a.filter(r=>r.decision).map(r=>r.message_id)}))")
+          report=worker(r"""const {readFileSync}=await import('node:fs');
           const {siteClient}=await import('./src/site.mjs');
+          const {scanActivityChannel}=await import('./src/history.mjs');
+          const {REST, Routes}=await import('discord.js');
+          const records=JSON.parse(readFileSync(0,'utf8'));
           const site=siteClient(process.env.XD_SITE_ORIGIN??'https://xd-guild.ru',process.env.DISCORD_IMPORT_SECRET);
-          const {server,channel,enabled}=await site('runtime');
-          if(!enabled)throw Error('disabled');
-          const params=JSON.parse(readFileSync(0,'utf8'));
-          const context={server,channel,user:params.application,parent:null};
-          const cat=await site("context",{context});
-          const path=join(process.env.XD_DISCORD_STATE??"/var/lib/xd-discord-bot","drafts.sqlite");
-          const db=new DatabaseSync(path,{readOnly:true});
-          const cfg=visionConfig(),results={monthlyUSD:cfg.monthlyMicros/1000000,daily:cfg.daily,reviewed:0,named:0,correctNames:0,matchingSource:0,clear:0,matchingRoster:0,allClearAndMatching:0,incomplete:0,changedChoices:0};
-          const captions=new Map(params.captions.map(v=>[v.message_id,v.info?.title]));
-          const seen=new Set(),snapshots=[];
-          for(const row of db.prepare("select payload from drafts where json_type(payload,'$.recognitionWords')='array' order by updated desc").iterate()){
-           const d=JSON.parse(row.payload);
-           if(!d.event || d.context.server!==server || d.context.channel!==channel || seen.has(d.message) || !d.publication?.activity?.members?.length || d.lootImages?.length || !d.recognitionWords.length) continue;
-           seen.add(d.message);
-           const title=captions.get(d.message);
-           const orig=d.publication.activity;
-           results.reviewed++;
-           const choice=inferActivity({content:title??"",filename:d.attachments?.[0]?.name??"",activities:cat.activities});
-           if(choice) {
-             results.named++;
-             if(choice.activity.name===orig.title)results.correctNames++;
-             if(choice.source===orig.source)results.matchingSource++;
-             if(choice.activity.name!==orig.title || choice.source!==orig.source || Number(orig.coefficient)!==choice.weight/100)results.changedChoices++;
-           }
-          
-           const full=Array.isArray(d.roster?.readings)?d.roster.readings:[];
-           const words=d.recognitionWords.map(w=>{
-             const checked=full.find(r=>r.key===w.slotKey);
-             return [String(w.text).slice(0,50),+!!w.clipped,+!!w.uncertain,checked?.ignored?"-":checked?.name??null,checked?.origin??null];
-           });
-           const info={analysis:d.message,words,expected:orig.members.map(id=>cat.members.find(m=>m.id===id)?.nickname??null),guests:orig.guests??[],title:orig.title,named:choice?.activity.name??null,weight:orig.coefficient,hasError:d.visionFailed===true,draftSaved:d.autoSaved===true};
-           if(Buffer.byteLength(JSON.stringify(info))<=15500)snapshots.push({message_id:"99"+d.message,posted_at:d.startsAt+"Z",info});
+          const {server,channel,token,enabled}=await site('runtime');
+          if(!enabled||!token)throw Error();
+          const rest=new REST({version:"10"}).setToken(token);
+          const me=await rest.get(Routes.user('@me'));
+          const conf=await rest.get(Routes.channel(channel));
+          if(conf.guild_id!==server)throw Error();
+          const {posts,scanned}=await scanActivityChannel({rest,channel:conf,botId:me.id});
+          const postById=new Map(posts.map(p=>[p.message.id,p]));
+          const saved=new Set(records.all.map(r=>r.message_id));
+          const expected=new Map(records.all.map(r=>[r.message_id,r.event_id]));
+          const confirmed=p=>p?.alreadyMarked && p?.reply?.author.id===me.id && p.reply.message_reference?.message_id===p.message.id && p.reply.content.includes("https://xd-guild.ru/events/"+expected.get(p.message.id));
+          let result={scanned,screenshots:posts.length,marked:posts.filter(p=>p.alreadyMarked).length,matched:posts.filter(p=>saved.has(p.message.id)&&confirmed(p)).length,unmarked:posts.filter(p=>saved.has(p.message.id)&&!p.alreadyMarked).length,remaining:posts.filter(p=>!saved.has(p.message.id)).length,unknown:posts.filter(p=>!saved.has(p.message.id)&&!records.before.includes(p.message.id)).length,checked:records.check.length,issues:[]};
+          for(const [i,id] of records.check.entries()){
+           const p=postById.get(id);
+           if(!confirmed(p)||!p.reply.content.includes("Коэффициент:")||!p.reply.content.includes("Дата создания:")||p.reply.components?.length ||p.reply.attachments?.length) result.issues.push(i+1);
           }
-          db.close();
-          console.log(JSON.stringify(snapshots))""",info)
-          
-          a=json.loads(samples)
-          for i in range(0,len(a),8):
-              webData("await sq('xd_roster_reconciliation_20261216?on_conflict=message_id',JSON.parse(input));console.log('ok')",json.dumps(a[i:i+8]))
-          print("XD_ACTIVITY_REVIEWED",len(a))
+          console.log(JSON.stringify(result));""",info)
+          print('XD_ACTIVITY_DISCORD',json.dumps(json.loads(report)))
+          s=sp.check_output(['systemctl','show','xd-discord-bot','--property=ActiveEnterTimestamp','--value'],text=True).strip()
+          log=sp.run(['journalctl','-u','xd-discord-bot','--since',s,'--no-pager','-o','cat'],capture_output=True,text=True)
+          print('XD_ACTIVITY_READY', 'connected' if 'Discord bot connected' in log.stdout else 'check', 'errors',log.stdout.count('Automatic screenshot analysis unavailable'))
           XD_OPS_EOF
