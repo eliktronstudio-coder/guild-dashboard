@@ -15,6 +15,9 @@ const ACTIVITY_WEIGHTS: Record<string, number> = {
   калидис: 0.5,
   калиель: 0.5,
   кошка: 1,
+  секехмет: 1,
+  марли: 0.5,
+  марля: 0.5,
   кракен: 0.5,
   ксанатос: 0.5,
   левиафан: 1,
@@ -63,29 +66,21 @@ function matchLongestWord(raw: string, keys: string[]): string | null {
   return best;
 }
 
-/**
- * Вес активности для расчёта посещаемости Прайма. PvP всегда 1, независимо
- * от названия — активность попадает в Прайм именно за счёт режима, а не
- * содержимого таблицы коэффициентов.
- */
-export function activityAttendanceWeight(name: string, mode: string): number {
-  if (mode === "PvP") return 1;
-  const key = matchLongestWord(name, Object.keys(ACTIVITY_WEIGHTS));
-  return key ? ACTIVITY_WEIGHTS[key] : DEFAULT_WEIGHT;
-}
-
-/**
- * Какая казна засчитывает активность для целей посещаемости — определяется
- * по названию, а не по категории, которую выбрал админ при создании: АГЛ,
- * АГЛ Т2 и Кошка всегда Мини-РБ, всё остальное — Прайм. PvP — всегда Прайм,
- * даже если по случайности совпало бы с одним из названий выше.
- */
-const MINI_RB_NAMES = ["агл", "агл т2", "кошка"];
+// Mirror private.attendance_bucket. These three bosses take precedence over
+// the PvP flag on legacy events. The stored event weight still takes priority.
+const MINI_BOSSES = ["кошка", "секехмет", "морфеос", "морф", "марли", "марля"];
 
 export function resolveAttendanceFund(
   name: string,
   mode: string,
 ): "Прайм" | "Мини-РБ" {
+  if (matchLongestWord(name, MINI_BOSSES)) return "Мини-РБ";
   if (mode === "PvP") return "Прайм";
-  return matchLongestWord(name, MINI_RB_NAMES) ? "Мини-РБ" : "Прайм";
+  return matchLongestWord(name, ["агл"]) ? "Мини-РБ" : "Прайм";
+}
+
+export function activityAttendanceWeight(name: string, mode: string): number {
+  if (mode === "PvP" && resolveAttendanceFund(name, mode) === "Прайм") return 1;
+  const key = matchLongestWord(name, Object.keys(ACTIVITY_WEIGHTS));
+  return key ? ACTIVITY_WEIGHTS[key] : DEFAULT_WEIGHT;
 }
