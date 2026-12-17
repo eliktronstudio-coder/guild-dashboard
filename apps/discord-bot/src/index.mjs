@@ -1,6 +1,7 @@
 import {
   Client,
   GatewayIntentBits,
+  Partials,
   REST,
   Routes,
   ApplicationCommandType,
@@ -51,6 +52,7 @@ async function connect(config) {
   }
   current = config;
   const next = new Client({
+    partials: [Partials.Message],
     intents: [
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
@@ -114,18 +116,16 @@ async function connect(config) {
   next.on("guildCreate", (guild) => {
     if (guild.id === config.server) void register();
   });
-  next.on(
-    "messageCreate",
-    automaticImports({
-      flow,
-      store,
-      allowed,
-      onError: () =>
-        console.error(
-          "Automatic screenshot analysis unavailable; use the message command to retry",
-        ),
-    }),
-  );
+  const intake = automaticImports({
+    flow,
+    store,
+    allowed,
+    onError: () =>
+      console.error(
+        "Automatic screenshot analysis unavailable; use the message command to retry",
+      ),
+  });
+  next.on("messageCreate", intake);
   const rename = automaticRenames({
     site,
     store,
@@ -134,7 +134,9 @@ async function connect(config) {
   });
   next.on("messageCreate", rename);
   next.on("messageUpdate", async (_old, message) => {
-    if (!message.partial) await rename(message);
+    if (message.partial) return;
+    if (!_old.partial) await rename(message);
+    if (_old.content !== message.content) await intake.update(message);
   });
   next.on("interactionCreate", async (interaction) => {
     try {

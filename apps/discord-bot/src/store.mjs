@@ -19,6 +19,7 @@ export function draftStore(directory) {
   db.exec(`PRAGMA foreign_keys=ON;
     PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS automatic_messages(scope TEXT NOT NULL,message TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(scope,message));
+    CREATE TABLE IF NOT EXISTS automatic_drafts(scope TEXT NOT NULL,message TEXT NOT NULL,draft TEXT NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,PRIMARY KEY(scope,message));
     CREATE TABLE IF NOT EXISTS vision_usage(id TEXT PRIMARY KEY,scope TEXT NOT NULL,cache_key TEXT NOT NULL,day TEXT NOT NULL,month TEXT NOT NULL,started INTEGER NOT NULL,status TEXT NOT NULL,cost_micros INTEGER NOT NULL,input_tokens INTEGER,output_tokens INTEGER,error TEXT);
     CREATE TABLE IF NOT EXISTS vision_cache(scope TEXT NOT NULL,cache_key TEXT NOT NULL,payload TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(scope,cache_key));
     CREATE TABLE IF NOT EXISTS nickname_names(scope TEXT NOT NULL,name_key TEXT NOT NULL,nickname TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 1,updated INTEGER NOT NULL,PRIMARY KEY(scope,name_key));
@@ -34,6 +35,20 @@ export function draftStore(directory) {
           .prepare("INSERT OR IGNORE INTO automatic_messages VALUES(?,?,?)")
           .run(scope, message, Date.now()).changes === 1
       );
+    },
+    linkAutomaticDraft(draft) {
+      db.prepare("INSERT OR IGNORE INTO automatic_drafts VALUES(?,?,?)").run(
+        draft.context.server,
+        draft.message,
+        draft.id,
+      );
+    },
+    automaticDraft(scope, message) {
+      return db
+        .prepare(
+          "SELECT draft FROM automatic_drafts WHERE scope=? AND message=?",
+        )
+        .get(scope, message)?.draft;
     },
     visionCached(scope, key, now, ttl) {
       const row = db
