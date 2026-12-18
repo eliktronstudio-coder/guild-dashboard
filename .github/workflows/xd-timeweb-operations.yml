@@ -53,7 +53,7 @@ jobs:
               return run(['bash','-c','set -eu; set -a; . /etc/xd-discord-bot.env; set +a; exec runuser -u xd-discord --preserve-environment -- node --no-warnings --input-type=module -e "$1"','xd',code],stdin,'/var/www/xd-discord-bot/current',900)
           
           from pathlib import Path
-          rev='0b37df3fa1d87f463b2cb239788dc6cad4d739a7'
+          rev='5fae09c6ffe9d9e0ec9f077f8c19ebcee999f8de'
           def ready():
               return all(Path(fn).read_text().strip()==rev for fn in ('/var/lib/xd-guild-deploy/deployed','/var/lib/xd-discord-bot/deployed'))
           
@@ -118,7 +118,25 @@ jobs:
           const db=new DatabaseSync(path,{readOnly:true});
           const cfg=visionConfig(),results={monthlyUSD:cfg.monthlyMicros/1000000,daily:cfg.daily,reviewed:0,named:0,correctNames:0,matchingSource:0,clear:0,matchingRoster:0,allClearAndMatching:0,incomplete:0,changedChoices:0};
           const captions=new Map(params.captions.map(v=>[v.message_id,v.info?.title]));
-          const seen=new Set();const {draftStore}=await import('./src/store.mjs');const memory=draftStore(process.env.XD_DISCORD_STATE??'/var/lib/xd-discord-bot');results.remote=Boolean(process.env.VISION_SERVICE_URL);results.pending=0;results.savedByExamples=0;
+          const seen=new Set();const {draftStore}=await import('./src/store.mjs');const memory=draftStore(process.env.XD_DISCORD_STATE??'/var/lib/xd-discord-bot');const rule=params.captions.find(r=>r.info?.leader_rule===true)?.info;
+          if(!rule||!cat.members.some(m=>m.id===rule.member_id && m.nickname.toLowerCase().startsWith(rule.prefix.toLowerCase())))throw Error("leader_rule_missing");
+          const old=memory.recallNickname(server,{raidLeader:true}).leaderRule;
+          if(old&&(old.memberId!==rule.member_id||old.prefix!==rule.prefix))throw Error("different_leader_rule");
+          memory.setRaidLeader(server,rule.prefix,rule.member_id);
+          const read=(raidLeader)=>recognizeIndependentRoster([{text:rule.prefix+"..",kind:"raid-cell",slotKey:"leader-test",engine:"gpt",unbiased:true,uncertain:true,clipped:true,confidence:30,raidLeader}],cat.members,{recall:r=>memory.recallNickname(server,r)});
+          const crowned=read(true),ordinary=read(false);
+          if(crowned.members[0]?.id!==rule.member_id||ordinary.members.length||ordinary.unresolved.length!==1||ordinary.readings[0].suggestions.length<2)throw Error("leader_rule_failed");
+          let remote=false,capability=false;
+          if(process.env.VISION_SERVICE_URL){
+            remote=true;
+            try{
+              const r=await fetch(new URL("/health",process.env.VISION_SERVICE_URL),{signal:AbortSignal.timeout(45000)});
+              const health=await r.json();
+              capability=r.ok&&health.capabilities?.includes("raid-leader-and-roster-count")===true;
+            }catch{}
+          }
+          results.leader=true;results.noCrown=true;results.remote=remote;results.visionCapability=capability;
+          results.pending=0;results.savedByExamples=0;
           for(const row of db.prepare("select payload from drafts where json_type(payload,'$.recognitionWords')='array' order by updated desc").iterate()){
            const d=JSON.parse(row.payload);
            if(!d.event || d.context.server!==server || d.context.channel!==channel || seen.has(d.message) || !d.publication?.activity?.members?.length || d.lootImages?.length || !d.recognitionWords.length) continue;
@@ -133,7 +151,14 @@ jobs:
              if(choice.source===orig.source)results.matchingSource++;
              if(choice.activity.name!==orig.title || choice.source!==orig.source || Number(orig.coefficient)!==choice.weight/100)results.changedChoices++;
            }
-           const roster=recognizeIndependentRoster(d.recognitionWords,cat.members,{recall:r=>memory.recallNickname(server,r)});if(params.captions.find(r=>r.info?.analysis===d.message)?.info.crowned){results.withCrown=(results.withCrown??0)+1;const flagged=params.captions.find(r=>r.info?.analysis===d.message).info;const target=d.recognitionWords.find(w=>w.text===flagged.crowned);if(target?.box)results.withCrop=(results.withCrop??0)+1;}results.pending+=roster.unresolved.length;results.savedByExamples+=roster.readings.filter(r=>r.origin==='confirmed-prefix').length;
+           const evidence=params.captions.find(r=>r.info?.analysis===d.message)?.info?.crowned;
+          const words=evidence?d.recognitionWords.map(w=>({...w,raidLeader:w.text===evidence})):d.recognitionWords;
+          const roster=recognizeIndependentRoster(words,cat.members,{recall:r=>memory.recallNickname(server,r)});results.pending+=roster.unresolved.length;
+          if(evidence){
+            results.checkedCrowns=(results.checkedCrowns??0)+1;
+            if(roster.readings.some(r=>r.origin==="raid-leader"&&r.memberId===rule.member_id))results.matchedCrowns=(results.matchedCrowns??0)+1;
+          }
+          results.savedByExamples+=roster.readings.filter(r=>r.origin==='confirmed-prefix').length;
            const reason=reviewReason({lootImages:[],loot:{items:[],unresolved:[]},roster,rosterAnalyzed:true,visionFailed:d.visionFailed,evidence:[{kind:"roster"}]});
            if(reason){results.incomplete++;continue}
            results.clear++;
