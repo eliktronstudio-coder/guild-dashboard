@@ -4,6 +4,7 @@ import {
   rosterText,
   nicknameSuggestions,
   nicknameSkeleton,
+  readingSuggestions,
 } from "./matching.mjs";
 import {
   gameNickname,
@@ -79,6 +80,12 @@ export function independentReadings(words) {
       uncertain: observations.some((w) => w.uncertain === true),
       box: first.box,
       group: first.group,
+      raidLeader: observations.some(
+        (w) =>
+          w.raidLeader === true ||
+          (w.raidLeader === undefined && /^\s*👑/u.test(w.text)),
+      ),
+      countMismatch: observations.some((w) => w.countMismatch === true),
       verifiedCell: first.kind === "raid-cell",
       variants: [...votes.values()].map((v) => v.text),
       observations,
@@ -108,6 +115,109 @@ function exactReadingMember(reading, members, suggestions) {
   return match;
 }
 
+function isolatedCandidate(suggestions, id) {
+  const [best, next] = suggestions;
+  return best?.id === id && (!next || next.matchCost - best.matchCost >= 1);
+}
+
+function reliableVisionCell(reading) {
+  return (
+    reading.verifiedCell &&
+    reading.unbiased &&
+    reading.engine === "gpt" &&
+    Number.isFinite(reading.confidence) &&
+    reading.confidence >= 30
+  );
+}
+
+// A two-letter prefix alone is ambiguous. A configured crown applies only to
+// this exact cell, while its account is active and still uses that prefix.
+function raidLeaderMember(reading, memory, members) {
+  const rule = memory.leaderRule;
+  if (
+    !rule ||
+    !reading.raidLeader ||
+    !reliableVisionCell(reading) ||
+    memory.conflict
+  )
+    return null;
+  const prefix = nicknameSkeleton(rule.prefix);
+  if (
+    prefix.length !== 2 ||
+    !reading.variants.every(
+      (text) => /\p{L}{2}/u.test(text) && nicknameSkeleton(text) === prefix,
+    )
+  )
+    return null;
+  if (
+    members.some((m) =>
+      [m.nickname, ...(m.aliases ?? [])].some(
+        (n) => nicknameSkeleton(n) === prefix,
+      ),
+    )
+  )
+    return null;
+  const member = members.find((m) => m.id === rule.memberId);
+  if (
+    !member ||
+    !nicknameSkeleton(member.nickname).startsWith(prefix) ||
+    (memory.name && registeredMatch(memory.name, members)?.id !== member.id)
+  )
+    return null;
+  return member;
+}
+
+// Manual examples can corroborate an otherwise uncertain reading. They never
+// override another current account, a similarly ranked candidate or a guest.
+function reviewedMember(reading, memory, members) {
+  const record = memory.reviewed;
+  if (
+    !record ||
+    record.samples < 2 ||
+    memory.conflict ||
+    !reliableVisionCell(reading) ||
+    !(reading.truncated || reading.uncertain)
+  )
+    return null;
+  const raw = nicknameSkeleton(reading.visible);
+  const member = registeredMatch(record.nickname, members);
+  if (
+    raw.length < 5 ||
+    !member ||
+    !isolatedCandidate(reading.suggestions, member.id)
+  )
+    return null;
+  const targets = [member.nickname, ...(member.aliases ?? [])].map(
+    nicknameSkeleton,
+  );
+  if (targets.some((t) => t.startsWith(raw) && raw.length / t.length >= 0.5))
+    return member;
+  // Recurring OCR substitutions require stronger evidence. For an incomplete
+  // word accept at most one extra, missing or different letter after the start.
+  if (record.samples < 3 || raw.length < 6) return null;
+  if (reading.truncated)
+    return reading.suggestions[0].matchCost <= 1.55 &&
+      targets.some(
+        (t) =>
+          t.length > raw.length &&
+          t.startsWith(raw.slice(0, 3)) &&
+          raw.length / t.length >= 0.5,
+      )
+      ? member
+      : null;
+  if (
+    reading.suggestions[0].matchCost <= 2 &&
+    targets.some(
+      (t) =>
+        t.length === raw.length &&
+        t[0] === raw[0] &&
+        [...t].filter((c, i) => raw[i] !== c).length <= 2,
+    )
+  )
+    return member;
+  return null;
+}
+
 // Only a clear raid-cell reading with a strong, isolated registry candidate
 // can be accepted automatically. Keep the original image text for review.
 export function automaticSimilarMember(reading, members) {
@@ -121,13 +231,10 @@ export function automaticSimilarMember(reading, members) {
     return null;
   const raw = nicknameSkeleton(reading.visible);
   if (raw.length < 5) return null;
-  const candidates = nicknameSuggestions(reading.visible, members);
-  const [best, next] = candidates;
-  if (
-    !best ||
-    best.matchCost > 1.4 ||
-    (next && next.matchCost - best.matchCost < 1)
-  )
+  const candidates =
+    reading.suggestions ?? nicknameSuggestions(reading.visible, members);
+  const [best] = candidates;
+  if (!best || best.matchCost > 1.4 || !isolatedCandidate(candidates, best.id))
     return null;
   const targets = [best.nickname, ...(best.aliases ?? [])].map(
     nicknameSkeleton,
@@ -136,7 +243,8 @@ export function automaticSimilarMember(reading, members) {
     (target) =>
       target.slice(0, 3) === raw.slice(0, 3) &&
       (reading.truncated
-        ? target.startsWith(raw) && raw.length / target.length >= 0.75
+        ? target.startsWith(raw) &&
+          raw.length / target.length >= (raw.length >= 6 ? 0.5 : 0.75)
         : Math.abs(target.length - raw.length) <= 1),
   );
   return clearBeginning ? members.find((m) => m.id === best.id) : null;
@@ -151,6 +259,7 @@ export function recognizeIndependentRoster(
     guests = [],
     unresolved = [],
     unresolvedKeys = [];
+  const singleCrown = readings.filter((r) => r.raidLeader).length === 1;
   for (const reading of readings) {
     const memory = recall(reading) ?? {};
     let name = null,
@@ -161,27 +270,50 @@ export function recognizeIndependentRoster(
       members,
       reading.suggestions,
     );
-    if (registered) {
+    const leader = singleCrown && raidLeaderMember(reading, memory, members);
+    const reviewed = reviewedMember(reading, memory, members);
+    const remembered = memory.name && exactMember(memory.name, members);
+    if (leader && !registered) {
+      member = leader;
+      name = member.nickname;
+      reading.origin = "raid-leader";
+    } else if (reviewed && (!registered || registered.id === reviewed.id)) {
+      member = reviewed;
+      name = member.nickname;
+      reading.origin = "confirmed-prefix";
+    } else if (registered) {
       member = registered;
       name = member.nickname;
       reading.origin = "registry";
     } else if (
-      memory.name &&
+      remembered &&
+      nicknameSkeleton(reading.visible).length > 2 &&
+      !memory.conflict &&
       !reading.truncated &&
       !reading.uncertain &&
-      (member = exactMember(memory.name, members))
+      (!reading.suggestions.length ||
+        isolatedCandidate(reading.suggestions, remembered.id))
     ) {
+      member = remembered;
       name = member.nickname;
       reading.origin = "memory";
     } else if (!memory.conflict) {
-      if ((member = automaticSimilarMember(reading, members))) {
+      const similar = automaticSimilarMember(reading, members);
+      const prior =
+        memory.reviewed?.nickname ?? memory.name ?? memory.names?.[0];
+      if (
+        similar &&
+        (!prior || exactMember(prior, members)?.id === similar.id)
+      ) {
+        member = similar;
         name = member.nickname;
         reading.origin = "automatic-similar";
       } else if (
         memory.name &&
+        nicknameSkeleton(reading.visible).length > 2 &&
         !reading.truncated &&
         !reading.uncertain &&
-        nicknameSuggestions(reading.visible, members).length === 0
+        reading.suggestions.length === 0
       ) {
         name = gameNickname(memory.name);
         reading.origin = "memory";
@@ -196,22 +328,25 @@ export function recognizeIndependentRoster(
           4 &&
         // A one-letter OCR error must not turn a registered player into a
         // confidently "new" guest. Offer the close player for review instead.
-        nicknameSuggestions(reading.visible, members).length === 0
+        reading.suggestions.length === 0
       ) {
         name = gameNickname(reading.visible);
         reading.origin = "read-from-image";
       }
     }
-    reading.status =
-      reading.origin === "automatic-similar"
-        ? "автосопоставлено"
-        : member
-          ? "точно"
-          : reading.truncated || reading.uncertain
-            ? "ручная проверка"
-            : reading.suggestions.length
-              ? "похожие"
-              : "не найден";
+    reading.status = [
+      "automatic-similar",
+      "confirmed-prefix",
+      "raid-leader",
+    ].includes(reading.origin)
+      ? "автосопоставлено"
+      : member
+        ? "точно"
+        : reading.truncated || reading.uncertain
+          ? "ручная проверка"
+          : reading.suggestions.length
+            ? "похожие"
+            : "не найден";
     if (name && (member || guests.length < 50)) {
       reading.name = name;
       reading.memberId = member?.id ?? null;
@@ -221,8 +356,16 @@ export function recognizeIndependentRoster(
     } else {
       reading.pending = true;
       reading.memoryCandidates = [
-        ...new Set([memory.name, ...(memory.names ?? [])].filter(Boolean)),
+        ...new Set(
+          [
+            memory.name,
+            memory.reviewed?.nickname,
+            ...(memory.names ?? []),
+          ].filter(Boolean),
+        ),
       ];
+      if (nicknameSkeleton(reading.visible).length === 2)
+        reading.suggestions = readingSuggestions(reading, members);
       unresolved.push(
         reading.visible ||
           `Ячейка ${readings.indexOf(reading) + 1}: ник не прочитан`,

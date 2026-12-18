@@ -301,3 +301,175 @@ test("an unavailable preflight leaves a review and cannot be bypassed with a cap
   assert.equal(a.writes.length, 0);
   assert.match(a.edits.at(-1).content, /сверить/);
 });
+
+function reviewedDraft(t, { content = "АГЛ", extraWords = [] } = {}) {
+  const label = {
+    ...word,
+    text: "Moonf..",
+    imageKey: "current",
+    clipped: true,
+    uncertain: true,
+    confidence: 30,
+  };
+  const a = setup(t, content, { vision: { words: [label, ...extraWords] } });
+  a.catalog.members[0].nickname = "Moonflower";
+  for (const [imageKey, variant] of [
+    ["one", "Moonf_"],
+    ["two", "Moonf..."],
+  ]) {
+    a.store.rememberNicknames({
+      scope: "server",
+      id: imageKey,
+      actor: "human",
+      source: imageKey,
+      corrections: [
+        { key: imageKey, imageKey, name: "Moonflower", variants: [variant] },
+      ],
+    });
+  }
+  return a;
+}
+test("a corroborated prefix can auto-save a complete roster without teaching itself", async (t) => {
+  const a = reviewedDraft(t);
+  const before = a.store.nicknameMemoryStats("server");
+  await a.incoming(a.source);
+  assert.deepEqual(a.errors, []);
+  assert.equal(a.writes.length, 1, a.edits.at(-1)?.content);
+  assert.deepEqual(a.writes[0].activity.members, [a.catalog.members[0].id]);
+  assert.equal(a.draft().roster.readings[0].origin, "confirmed-prefix");
+  assert.deepEqual(a.store.nicknameMemoryStats("server"), before);
+});
+test("a new competing alias invalidates a reviewed prefix before a delayed caption", async (t) => {
+  const a = reviewedDraft(t, { content: "" });
+  await a.incoming(a.source);
+  a.catalog.members.push({
+    id: "other",
+    nickname: "Other",
+    aliases: ["Moonfall"],
+  });
+  await a.incoming(a.text({ reply: true }));
+  assert.deepEqual(a.errors, []);
+  assert.equal(a.writes.length, 0);
+  assert.equal(a.scans.length, 1);
+  assert.deepEqual(a.draft().roster.unresolved, ["Moonf.."]);
+  assert.match(a.edits.at(-1).content, /Состав сайта изменился/);
+});
+test("a second reading of the same player still blocks automatic publication", async (t) => {
+  const a = reviewedDraft(t, {
+    extraWords: [{ ...word, text: "Moonflower", slotKey: "second" }],
+  });
+  await a.incoming(a.source);
+  assert.deepEqual(a.errors, []);
+  assert.equal(a.writes.length, 0);
+  assert.match(a.edits.at(-1).content, /повторяющиеся ники/);
+});
+test("a clipped two-letter label opens a choice in the same Discord reply", async (t) => {
+  const a = setup(t, "АГЛ", {
+    vision: {
+      words: [{ ...word, text: "Са..", uncertain: true, confidence: 30 }],
+    },
+  });
+  a.catalog.members.push(
+    { id: "a", nickname: "Camera" },
+    { id: "b", nickname: "Carpet" },
+  );
+  await a.incoming(a.source);
+  assert.equal(a.writes.length, 0);
+  assert.deepEqual(a.errors, []);
+  const options = a.edits.at(-1).components[1].components[0].options;
+  assert.deepEqual(
+    options.slice(0, 2).map((o) => o.value),
+    ["a", "b"],
+  );
+  assert.equal(
+    a.edits.filter((p) => p.content.startsWith("Распознаю скриншоты")).length,
+    1,
+  );
+});
+
+function withLeader(t, readings, server = "server") {
+  const a = setup(t, "АГЛ", {
+    vision: {
+      words: readings.map((r, i) => ({
+        ...word,
+        slotKey: "slot-" + i,
+        line: String(i),
+        ...r,
+      })),
+    },
+  });
+  a.catalog.members.push(
+    { id: "a", nickname: "Camera" },
+    { id: "b", nickname: "Carpet" },
+  );
+  a.store.setRaidLeader(server, "Ca", "a");
+  return a;
+}
+const short = { text: "Са..", uncertain: true, confidence: 30, clipped: true };
+test("a crown belongs to its own slot even outside the first group", async (t) => {
+  const a = withLeader(t, [word, { ...short, raidLeader: true, group: 4 }]);
+  await a.incoming(a.source);
+  assert.deepEqual(a.errors, []);
+  assert.equal(a.writes.length, 1, a.edits.at(-1)?.content);
+  assert.deepEqual(a.writes[0].activity.members, [
+    a.catalog.members[0].id,
+    "a",
+  ]);
+  assert.equal(a.draft().roster.readings[1].origin, "raid-leader");
+  assert.deepEqual(a.store.knownNicknames("server"), []);
+});
+test("a short name in the first slot, a crown elsewhere, another guild and conflicting leaders all stay manual", async (t) => {
+  for (const [words, scope] of [
+    [[short]],
+    [[short, { ...word, raidLeader: true }]],
+    [[{ ...short, raidLeader: true }], "another"],
+    [
+      [
+        { ...short, raidLeader: true },
+        { ...word, raidLeader: true },
+      ],
+    ],
+    [[{ ...short, text: "💰Ca❤" }]],
+    [[{ ...short, text: "👑Ca…", raidLeader: false }]],
+  ]) {
+    const a = withLeader(t, words, scope);
+    await a.incoming(a.source);
+    assert.deepEqual(a.errors, []);
+    assert.equal(a.writes.length, 0);
+    const r = a.draft().roster.readings[0];
+    assert.equal(r.pending, true);
+    assert.deepEqual(
+      r.suggestions.map((m) => m.id),
+      ["a", "b"],
+    );
+  }
+});
+test("a crown never overrides a full different name or a competing exact short name", async (t) => {
+  const a = withLeader(t, [{ ...word, text: "Carpet", raidLeader: true }]);
+  await a.incoming(a.source);
+  assert.deepEqual(a.writes[0].activity.members, ["b"]);
+  for (const mutate of [
+    (members) => members.push({ id: "c", nickname: "Ca" }),
+    (members) => members.push({ id: "c", nickname: "Other", aliases: ["Са"] }),
+    (members) => (members.find((m) => m.id === "a").nickname = "Piano"),
+    (members) => members.splice(1, 1),
+  ]) {
+    const b = withLeader(t, [{ ...short, raidLeader: true }]);
+    mutate(b.catalog.members);
+    await b.incoming(b.source);
+    assert.equal(b.writes.length, 0);
+    assert.equal(b.draft().roster.readings[0].pending, true);
+  }
+});
+test("a duplicated leader or differing image count also prevents automatic attendance", async (t) => {
+  const a = withLeader(t, [{ ...short, raidLeader: true }, { text: "Camera" }]);
+  await a.incoming(a.source);
+  assert.equal(a.writes.length, 0);
+  assert.match(a.edits.at(-1).content, /повторяющиеся ники/);
+  const b = withLeader(t, [
+    { ...short, raidLeader: true, countMismatch: true },
+  ]);
+  await b.incoming(b.source);
+  assert.equal(b.writes.length, 0);
+  assert.match(b.edits.at(-1).content, /Количество игроков/);
+});

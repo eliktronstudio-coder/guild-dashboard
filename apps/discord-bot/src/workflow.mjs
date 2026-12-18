@@ -520,7 +520,7 @@ export function reviewText(d) {
     "Ники со скриншота (чтение независимо от сайта):",
     ...(d.roster.readings ?? []).map(
       (r) =>
-        `${r.origin === "manual-add" ? "[добавлен вручную]" : r.visible || "[не прочитан]"}${r.name ? " → " + r.name : ""}${r.origin === "memory" ? " [память исправлений]" : ""}${r.truncated ? " [обрезан на скрине]" : ""} [${r.status ?? "проверка"}]${r.group ? " группа " + r.group : ""}${r.pending && r.suggestions?.length ? " → варианты: " + r.suggestions.map((m) => m.nickname).join(", ") : ""}`,
+        `${r.origin === "manual-add" ? "[добавлен вручную]" : r.visible || "[не прочитан]"}${r.name ? " → " + r.name : ""}${["memory", "confirmed-prefix"].includes(r.origin) ? " [память исправлений]" : ""}${r.origin === "raid-leader" ? " [лидер рейда]" : ""}${r.truncated ? " [обрезан на скрине]" : ""} [${r.status ?? "проверка"}]${r.group ? " группа " + r.group : ""}${r.pending && r.suggestions?.length ? " → варианты: " + r.suggestions.map((m) => m.nickname).join(", ") : ""}`,
     ),
     "",
     "Состав:",
@@ -646,7 +646,7 @@ export function renderDraft(d) {
   else if (d.step === "confirm")
     content = `Подтвердите полный состав: ${d.roster.members.length} зарегистрированных игроков и ${d.roster.guests.length} гостей. Остальные подходящие участники сайта будут отмечены отсутствующими; гости не входят в статистику. ${d.rosterOnly ? "Дроп не добавляется; его можно внести позже в карточке активности." : "Дроп: " + d.loot.items.length + " подтверждённых позиций." + (d.loot.unresolved.length ? ` Спорные строки (${d.loot.unresolved.length}) сохранятся в описании активности.` : "")} Коэффициент: ×${(activityWeight(d) / 100).toLocaleString("ru-RU")}. Дата берётся из исходного сообщения. Начисления и выплаты не создаются.`;
   else {
-    content = `${d.activity.name} · ${d.mode === "pvp" ? "PvP" : "PvE"} · ${d.source === "prime" ? "Прайм" : "Мини РБ"} · коэффициент ×${(activityWeight(d) / 100).toLocaleString("ru-RU")}\nПроверьте состав и дроп ниже. Полный список — в файле. Обрезанные ники требуют подтверждения; «Из состава» позволяет найти любого зарегистрированного игрока. Если дропа нет, активность сохранится без него.`;
+    content = `${d.activity.name} · ${d.mode === "pvp" ? "PvP" : "PvE"} · ${d.source === "prime" ? "Прайм" : "Мини РБ"} · коэффициент ×${(activityWeight(d) / 100).toLocaleString("ru-RU")}\nПроверьте состав и дроп ниже. Полный список — в файле. Для спорного ника выберите игрока из подсказок или найдите его через «Добавить в активность». Если дропа нет, активность сохранится без него.`;
   }
   return {
     content: truncate(
@@ -1668,7 +1668,10 @@ export class ImportWorkflow {
             );
         }
         // Only unresolved cells change. Confirmed corrections and ignored noise survive.
-        const updated = recognizeIndependentRoster(words, d.catalog.members);
+        const updated = recognizeIndependentRoster(words, d.catalog.members, {
+          recall: (reading) =>
+            this.store.recallNickname?.(d.context.server, reading) ?? {},
+        });
         const pendingKeys = new Set(pending.map((r) => r.key));
         for (const reading of d.roster.readings.filter(
           (r) => !pendingKeys.has(r.key),

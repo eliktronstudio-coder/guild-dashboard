@@ -115,6 +115,7 @@ export function createVisionServer({
         capabilities: [
           "whole-image-roster",
           "whole-image-enlarged",
+          "raid-leader-and-roster-count",
           "loot-vision-v1",
           "gpt-only",
         ],
@@ -249,7 +250,13 @@ export function createVisionServer({
             },
           );
           if (input.kind === "loot") parseLootVision(response);
-          else parseVision(response, input.slots, input.wholeImage === true);
+          else
+            parseVision(
+              response,
+              input.slots,
+              input.wholeImage === true,
+              input.retry === true,
+            );
           return {
             status: 200,
             value: {

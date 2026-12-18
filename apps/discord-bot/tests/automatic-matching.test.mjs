@@ -148,3 +148,58 @@ test("reopening a legacy draft resolves only pending exact readings, once per me
   assert.equal(readings[3].origin, undefined);
   assert.equal(readings[4].ignored, true);
 });
+
+test("long and isolated clipped labels can cover half a name, never a competing alias", () => {
+  const clipped = { clipped: true };
+  const full = "Светочзвезды";
+  const r = recognize("Светоч..", [full], clipped);
+  assert.equal(r.members[0]?.nickname, full);
+  for (const [text, names, flags] of [
+    ["Светоч..", [full + "а"], clipped],
+    ["Свето..", [full], clipped],
+    ["Светоч..", [full, "Светочлуны"], clipped],
+    ["Светоч..", [full, "Светоклуны"], clipped],
+    ["Светоч..", [full], { ...clipped, uncertain: true, confidence: 30 }],
+    ["Светоч..", [full], { ...clipped, unbiased: false }],
+  ]) {
+    const pending = recognize(text, names, flags);
+    assert.deepEqual(pending.members, [], text + " " + names);
+    assert.deepEqual(pending.unresolved, [text]);
+  }
+});
+
+test("two visible letters provide manual choices even across alphabets and never choose a member", () => {
+  for (const text of ["Ca..", "Са_", "👑Ca❤"]) {
+    const r = recognize(text, ["Carpet", "Moonbeam", "Camera"], {
+      uncertain: true,
+    });
+    assert.deepEqual(r.unresolved, [text]);
+    assert.deepEqual(r.members, []);
+    assert.deepEqual(
+      r.readings[0].suggestions.map((m) => m.nickname),
+      ["Camera", "Carpet"],
+    );
+  }
+  assert.deepEqual(recognize("C..", ["Carpet"]).readings[0].suggestions, []);
+});
+
+test("a remembered spelling with equally similar current registered names still needs a choice", () => {
+  const names = ["Лапилапи", "Лопалопа"];
+  const members = names.map((nickname) => ({ nickname, id: nickname }));
+  const r = recognizeIndependentRoster(
+    [
+      {
+        kind: "raid-cell",
+        text: "Лапалопи",
+        engine: "gpt",
+        confidence: 96,
+        unbiased: true,
+        slotKey: "test",
+      },
+    ],
+    members,
+    { recall: () => ({ name: names[0] }) },
+  );
+  assert.equal(r.unresolved.length, 1);
+  assert.deepEqual(r.members, []);
+});

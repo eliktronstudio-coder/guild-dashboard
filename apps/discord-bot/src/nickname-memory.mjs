@@ -21,6 +21,23 @@ export function visibleNickname(value) {
     .slice(0, 100);
 }
 export const aliasKey = (value) => nicknameKey(visibleNickname(value));
+
+// Different readings of the same clipped label end in ".", "..", "_" etc.
+// Only pool their examples for complete sequences of letters and digits.
+export function labelAliases(reading) {
+  if (
+    !reading.verifiedCell ||
+    !reading.unbiased ||
+    reading.engine !== "gpt" ||
+    !reading.imageKey ||
+    (!reading.truncated && !reading.uncertain)
+  )
+    return [];
+  const stem = aliasKey(reading.visible).replace(/[._-]+$/u, "");
+  if (!/^[\p{L}\p{N}]{5,32}$/u.test(stem)) return [];
+  return ["", ".", "..", "...", "_", "-", "--"].map((end) => stem + end);
+}
+
 export function memoryDecision(exact, aliases, reading) {
   const exactNames = [...new Set(exact.map((r) => r.nickname))];
   if (exactNames.length === 1)

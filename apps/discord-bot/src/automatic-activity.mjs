@@ -20,7 +20,7 @@ register(
   "raid",
   "mini_rb",
   ["АГЛ", "АГЛ Т1", "AGL"],
-  ["АГЛ Т2", "AGL Т2", "Т2 Ашьяра", "Ашьяра Т2"],
+  ["АГЛ Т2", "AGL Т2", "Т2 Ашьяра", "Ашьяра Т2", "Змея Т2"],
   [
     "Разъярённая Секехмет",
     "Разъярённая Секехмет (Кошка)",
@@ -55,7 +55,7 @@ register(
   ["Калидис", "Калида"],
   ["Анталлон", "Анталон", "Ант", "Антоха"],
   ["Голиаф", "Жук"],
-  ["Левиафан", "Лева", "Левик Т1", "Левиафан Т1"],
+  ["Левиафан", "Лева", "Левик", "Левик Т1", "Левиафан Т1"],
   ["Разъярённый Левиафан", "Р Левиафан", "Левик Т2", "Левиафан Т2"],
   ["Кракен", "Краккен", "Кракен Т1"],
   ["Разъярённый Кракен", "Р Кракен", "Кракен Т2"],
@@ -68,7 +68,7 @@ function titleRule(name) {
     name
       .replace(/^р\. ?/, "р ")
       .replace(
-        /^(агл|agl|марли|марля|левик|левиафан|кракен)[ -]?(?=[тt] ?[12]$)/,
+        /^(агл|agl|змея|марли|марля|левик|левиафан|кракен)[ -]?(?=[тt] ?[12]$)/,
         "$1 ",
       )
       .replace(/(^| )[тt] ?(?=[12](?: |$))/g, "$1т"),
@@ -193,6 +193,8 @@ export function reviewReason(d) {
     d.evidence[0].kind !== "roster"
   )
     return "Не удалось подтвердить состав. Проверьте скриншот и ники.";
+  if (d.roster.readings?.some((r) => r.countMismatch))
+    return "Количество игроков на скрине не совпало со списком. Проверьте состав вручную.";
   if (d.roster.unresolved.length)
     return "Остались спорные ники. Уточните их и сохраните активность.";
   const cells = d.roster.readings ?? [];
@@ -205,10 +207,13 @@ export function reviewReason(d) {
         !r.name ||
         r.pending ||
         r.ignored ||
-        r.uncertain ||
         !Number.isFinite(r.confidence) ||
-        r.confidence < 85 ||
-        (r.truncated && r.origin !== "automatic-similar"),
+        (r.origin === "raid-leader" && !r.raidLeader) ||
+        (r.origin === "confirmed-prefix" || r.origin === "raid-leader"
+          ? !r.memberId || r.engine !== "gpt" || r.confidence < 30
+          : r.uncertain ||
+            r.confidence < 85 ||
+            (r.truncated && r.origin !== "automatic-similar")),
     )
   )
     return "Есть неуверенные или повторяющиеся ники. Подтвердите состав вручную.";
