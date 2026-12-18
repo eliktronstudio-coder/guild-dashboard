@@ -115,6 +115,25 @@ export function suggestion(value, rows) {
     : null;
 }
 export function readingSuggestions(reading, rows) {
+  // Only surface these short prefixes as choices in the review menu.
+  const prefix = visual(reading.visible);
+  if (prefix.length === 2) {
+    const known = new Set((reading.memoryCandidates ?? []).map(visual));
+    const hints = rows.filter((r) =>
+      [r.nickname, ...(r.aliases ?? [])].some((name) =>
+        visual(name).startsWith(prefix),
+      ),
+    );
+    if (hints.length)
+      return hints
+        .sort(
+          (a, b) =>
+            Number(known.has(visual(b.nickname))) -
+              Number(known.has(visual(a.nickname))) ||
+            a.nickname.localeCompare(b.nickname, "ru"),
+        )
+        .slice(0, 3);
+  }
   const ranked = new Map();
   for (const text of [
     ...new Set([reading.visible, ...(reading.variants ?? [])].filter(Boolean)),

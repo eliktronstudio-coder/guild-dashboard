@@ -101,6 +101,7 @@ test("health is free; readiness requires authentication and uses model metadata 
     assert.deepEqual((await health.json()).capabilities, [
       "whole-image-roster",
       "whole-image-enlarged",
+      "raid-leader-and-roster-count",
       "loot-vision-v1",
       "gpt-only",
     ]);

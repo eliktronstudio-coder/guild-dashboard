@@ -167,6 +167,7 @@ export function createVisionRecognizer({
             response,
             wholeImage ? 150 : cells.length,
             wholeImage,
+            Boolean(options.retryCells),
           );
           const usage = response.usage,
             input = usage?.input_tokens,
@@ -218,6 +219,8 @@ export function createVisionRecognizer({
             .digest("hex"),
         box: cells[p.slot]?.box,
         group: p.group,
+        ...(p.raidLeader !== undefined ? { raidLeader: p.raidLeader } : {}),
+        ...(p.countMismatch ? { countMismatch: true } : {}),
       }));
       const loot = options.loot
         ? await recognizeLoot(buffer, options)

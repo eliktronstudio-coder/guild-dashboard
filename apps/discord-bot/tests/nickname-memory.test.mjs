@@ -124,3 +124,208 @@ test("repeated copies do not create independent training evidence, conflicts sta
     rmSync(dir, { recursive: true });
   }
 });
+
+function memoryFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "xd-confirmed-labels-"));
+  const store = draftStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let confirmation = 0;
+  const nickname = "Moonflower",
+    members = [{ id: "moon", nickname }];
+  function add(imageKey, variant, name = nickname, scope = "guild") {
+    const id = "confirmed-" + ++confirmation;
+    return store.rememberNicknames({
+      scope,
+      id,
+      source: id,
+      actor: "human",
+      corrections: [{ key: id, imageKey, variants: [variant], name }],
+    });
+  }
+  function read(text, extra = {}, current = members) {
+    return recognizeIndependentRoster(
+      [
+        {
+          text,
+          kind: "raid-cell",
+          slotKey: "fresh",
+          imageKey: "current",
+          uncertain: true,
+          confidence: 30,
+          unbiased: true,
+          engine: "gpt",
+          ...extra,
+        },
+      ],
+      current,
+      { recall: (r) => store.recallNickname("guild", r) },
+    );
+  }
+  return { add, read, store, nickname, members };
+}
+
+test("only distinct historical images from this guild support a clipped or uncertain reading", (t) => {
+  const { add, read, nickname, store, members } = memoryFixture(t);
+  const pending = () => assert.equal(read("Moonf..").unresolved.length, 1);
+  add("current", "Moonf..");
+  add("one", "MOONF_");
+  add("one", "Moonf.");
+  add("other", "Moonf..", nickname, "elsewhere");
+  pending();
+  add("two", "Moonf...");
+  const confirmed = read("Moonf..");
+  assert.deepEqual(confirmed.members, members);
+  assert.equal(confirmed.readings[0].origin, "confirmed-prefix");
+  assert.equal(confirmed.readings[0].visible, "Moonf..");
+  assert.equal(confirmed.readings[0].uncertain, true);
+  assert.equal(confirmed.readings[0].status, "автосопоставлено");
+  assert.equal(
+    read("Moonf-", {}, [
+      { id: "moon", nickname: "Sunshine", aliases: [nickname] },
+    ]).members[0]?.nickname,
+    "Sunshine",
+  );
+  for (const extra of [
+    { confidence: 0 },
+    { imageKey: "" },
+    { unbiased: false },
+    { kind: "header" },
+    { engine: "tesseract" },
+  ]) {
+    assert.equal(read("Moonf..", extra).unresolved.length, 1);
+  }
+  for (const current of [
+    [],
+    [...members, { id: "second", nickname: "Moonfall" }],
+    [...members, { id: "second", nickname: "Other", aliases: ["Moonfall"] }],
+  ])
+    assert.equal(read("Moonf..", {}, current).unresolved.length, 1);
+  add("third", "Moonf--", "Moonfire");
+  pending();
+  store.forgetNickname("guild", "Moonfire");
+  assert.deepEqual(read("Moonf-").members, members);
+  store.forgetNickname("guild", nickname);
+  pending();
+});
+
+test("several prior corrections of a repeated misreading must still match an isolated account", (t) => {
+  const { add, read, members } = memoryFixture(t);
+  for (const id of ["one", "two"]) add(id, "Moonflawer");
+  assert.equal(read("Moonflawer").unresolved.length, 1);
+  add("three", "Moonflawer");
+  assert.deepEqual(read("Moonflawer").members, members);
+  assert.equal(read("Moonflawer", { clipped: true }).unresolved.length, 1);
+  assert.equal(
+    read("Moonflawer", {}, [
+      ...members,
+      { id: "other", nickname: "Moonflywer" },
+    ]).unresolved.length,
+    1,
+  );
+  for (const id of ["one", "two", "three"]) add(id, "Different");
+  assert.equal(read("Different").unresolved.length, 1);
+});
+
+test("a repeated one-letter prefix error still requires three human examples and a clear match", (t) => {
+  const { add, read, members } = memoryFixture(t);
+  for (const id of ["one", "two"]) add(id, "Moonfloq..");
+  assert.equal(read("Moonfloq_").unresolved.length, 1);
+  add("three", "Moonfloq-");
+  assert.deepEqual(read("Moonfloq..").members, members);
+  assert.equal(
+    read("Moonfloq..", {}, [...members, { id: "other", nickname: "Moonfloss" }])
+      .unresolved.length,
+    1,
+  );
+});
+test("a correction to a guest cannot fall back to automatic matching of a different current member", (t) => {
+  const { add, read } = memoryFixture(t);
+  add("one", "Moonflo..", "Moonfloss");
+  const result = read("Moonflo..", { confidence: 96, uncertain: false });
+  assert.equal(result.unresolved.length, 1);
+  assert.deepEqual(result.members, []);
+});
+
+test("leader mapping survives restart, is restricted to the configured clipped prefix and can be removed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "xd-leader-rule-"));
+  let store = draftStore(dir);
+  try {
+    const members = [
+      { id: "a", nickname: "Camera" },
+      { id: "b", nickname: "Carpet" },
+    ];
+    const cell = {
+      slotKey: "k",
+      kind: "raid-cell",
+      confidence: 30,
+      uncertain: true,
+      engine: "gpt",
+      unbiased: true,
+      clipped: true,
+      raidLeader: true,
+      text: "Са..",
+    };
+    const read = (data, others = []) =>
+      recognizeIndependentRoster([{ ...cell, ...data }, ...others], members, {
+        recall: (r) => store.recallNickname("one", r),
+      });
+    assert.throws(
+      () => store.setRaidLeader("one", "C", "a"),
+      /INVALID_LEADER_RULE/,
+    );
+    store.setRaidLeader("one", "Ca", "a");
+    store.close();
+    store = draftStore(dir);
+    for (const text of ["Ca..", "Са…", "ca", "Сa_", "👑💰Са.❤️", "Са❤️"]) {
+      const result = read({ text });
+      assert.equal(result.members[0]?.id, "a", text);
+      assert.equal(result.readings[0].origin, "raid-leader");
+    }
+    assert.equal(
+      read({ text: "👑💰Ca.❤", raidLeader: undefined }).members[0]?.id,
+      "a",
+    );
+    for (const data of [
+      { text: "C.." },
+      { text: "Ca_2" },
+      { text: "Cart.." },
+      { text: "C.a" },
+      { engine: "other" },
+      { confidence: 29 },
+      { confidence: NaN },
+      { kind: "text" },
+      { unbiased: false },
+    ]) {
+      assert.equal(read(data).members.length, 0, JSON.stringify(data));
+    }
+    assert.equal(read({}, [{ ...cell, text: "Car.." }]).members.length, 0);
+    store.rememberNicknames({
+      scope: "one",
+      id: "choice",
+      source: "historical",
+      actor: "human",
+      corrections: [
+        { key: "k", name: "Carpet", variants: ["Са.."], imageKey: "different" },
+      ],
+    });
+    assert.equal(read({}).members.length, 0);
+    assert.equal(
+      read({
+        text: "Ca",
+        uncertain: false,
+        confidence: 96,
+        clipped: false,
+        raidLeader: false,
+      }).members.length,
+      0,
+    );
+    store.clearRaidLeader("one");
+    assert.equal(read({ slotKey: "fresh" }).members.length, 0);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

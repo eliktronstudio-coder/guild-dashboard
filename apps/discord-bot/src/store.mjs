@@ -6,6 +6,7 @@ import {
   gameNickname,
   nicknameKey,
   aliasKey,
+  labelAliases,
   memoryDecision,
 } from "./nickname-memory.mjs";
 export function draftStore(directory) {
@@ -22,6 +23,7 @@ export function draftStore(directory) {
     CREATE TABLE IF NOT EXISTS automatic_drafts(scope TEXT NOT NULL,message TEXT NOT NULL,draft TEXT NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,PRIMARY KEY(scope,message));
     CREATE TABLE IF NOT EXISTS vision_usage(id TEXT PRIMARY KEY,scope TEXT NOT NULL,cache_key TEXT NOT NULL,day TEXT NOT NULL,month TEXT NOT NULL,started INTEGER NOT NULL,status TEXT NOT NULL,cost_micros INTEGER NOT NULL,input_tokens INTEGER,output_tokens INTEGER,error TEXT);
     CREATE TABLE IF NOT EXISTS vision_cache(scope TEXT NOT NULL,cache_key TEXT NOT NULL,payload TEXT NOT NULL,updated INTEGER NOT NULL,PRIMARY KEY(scope,cache_key));
+    CREATE TABLE IF NOT EXISTS raid_leader_rules(scope TEXT PRIMARY KEY,prefix TEXT NOT NULL,member_id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS nickname_names(scope TEXT NOT NULL,name_key TEXT NOT NULL,nickname TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 1,updated INTEGER NOT NULL,PRIMARY KEY(scope,name_key));
     CREATE TABLE IF NOT EXISTS nickname_confirmations(scope TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,actor TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(scope,id));
     CREATE TABLE IF NOT EXISTS nickname_examples(scope TEXT NOT NULL,confirmation TEXT NOT NULL,slot_key TEXT NOT NULL,image_key TEXT NOT NULL,alias TEXT NOT NULL,name_key TEXT NOT NULL,PRIMARY KEY(scope,confirmation,slot_key,alias,name_key),FOREIGN KEY(scope,name_key) REFERENCES nickname_names(scope,name_key) ON DELETE CASCADE);
@@ -167,6 +169,18 @@ export function draftStore(directory) {
         .all(scope)
         .map((r) => r.nickname);
     },
+    // An explicit guild rule, independent of automatic reads and name history.
+    setRaidLeader(scope, prefix, memberId) {
+      if (!scope || !/^\p{L}{2}$/u.test(prefix) || !memberId)
+        throw Error("INVALID_LEADER_RULE");
+      db.prepare(
+        `INSERT INTO raid_leader_rules VALUES (?,?,?)
+        ON CONFLICT(scope) DO UPDATE SET prefix=excluded.prefix, member_id=excluded.member_id`,
+      ).run(scope, prefix, memberId);
+    },
+    clearRaidLeader(scope) {
+      db.prepare("DELETE FROM raid_leader_rules WHERE scope=?").run(scope);
+    },
     recallNickname(scope, reading) {
       const exact = reading.key
         ? db
@@ -191,7 +205,40 @@ export function draftStore(directory) {
             )
             .all(scope, ...keys)
         : [];
-      return memoryDecision(exact, aliases, reading);
+      const memory = memoryDecision(exact, aliases, reading);
+      if (reading.raidLeader) {
+        const rule = db
+          .prepare(
+            "SELECT prefix,member_id AS memberId FROM raid_leader_rules WHERE scope=?",
+          )
+          .get(scope);
+        if (rule) memory.leaderRule = rule;
+      }
+      const labels = labelAliases(reading);
+      if (memory.conflict || !labels.length) return memory;
+      // Reusing a screenshot must never count as independent confirmation.
+      // Include conflicting names from it, but exclude it from the sample count.
+      const prior = db
+        .prepare(
+          `SELECT n.nickname, count(DISTINCT nullif(e.image_key, ?)) AS samples
+             FROM nickname_examples e JOIN nickname_names n USING(scope,name_key)
+            WHERE e.scope=? AND e.image_key<>'' AND e.alias IN (${labels.map(() => "?").join(",")})
+            GROUP BY e.name_key`,
+        )
+        .all(reading.imageKey, scope, ...labels);
+      const names = [
+        ...new Set(
+          [
+            memory.name,
+            ...(memory.names ?? []),
+            ...prior.map((r) => r.nickname),
+          ].filter(Boolean),
+        ),
+      ];
+      if (names.length > 1) return { conflict: true, names };
+      return prior[0]?.samples >= 2
+        ? { ...memory, reviewed: prior[0] }
+        : { ...memory, names };
     },
     rememberNicknames({
       scope,

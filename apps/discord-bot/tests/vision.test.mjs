@@ -670,3 +670,109 @@ test("retrying whole-image readings without crop coordinates uses the original i
     f.close();
   }
 });
+
+test("a crown on a missing crop reaches its own player, with no second API call", async () => {
+  const values = [
+    ...players,
+    {
+      ...players[0],
+      slot: 1,
+      visible: "Ca..",
+      uncertain: true,
+      truncated: true,
+    },
+  ];
+  let calls = 0;
+  const a = await fixture({
+    client: {
+      responses: {
+        create: async (body) => {
+          calls++;
+          assert.match(body.instructions, /raid leader crown/);
+          assert.match(
+            body.input[0].content[0].text,
+            /extra players at consecutive slots starting at 1/,
+          );
+          assert.deepEqual(body.text.format.schema.required, [
+            "players",
+            "leaderSlot",
+            "rosterSize",
+          ]);
+          return {
+            ...response,
+            output_text: JSON.stringify({
+              players: values,
+              leaderSlot: 1,
+              rosterSize: 2,
+            }),
+          };
+        },
+      },
+    },
+  });
+  try {
+    const first = await a.recognize(a.buffer, { roster: true, scope: "g" });
+    assert.equal(first.words.length, 2);
+    assert.equal(first.words[0].raidLeader, false);
+    assert.equal(first.words[1].raidLeader, true);
+    assert.equal(first.words[1].box, undefined);
+    assert.notEqual(first.words[0].slotKey, first.words[1].slotKey);
+    a.store.setRaidLeader("g", "Ca", "a");
+    const members = [
+      { id: "s", nickname: players[0].visible },
+      { id: "a", nickname: "Camera" },
+      { id: "b", nickname: "Carpet" },
+    ];
+    const roster = recognizeIndependentRoster(first.words, members, {
+      recall: (r) => a.store.recallNickname("g", r),
+    });
+    assert.deepEqual(
+      roster.members.map((m) => m.id),
+      ["s", "a"],
+    );
+    assert.deepEqual(
+      (await a.recognize(a.buffer, { roster: true, scope: "g" })).words,
+      first.words,
+    );
+    assert.equal(calls, 1);
+  } finally {
+    a.close();
+  }
+});
+test("crown metadata cannot invent a slot, and only the original image can supply extra players", () => {
+  const read = (obj, slots = 1, whole = false, retry = false) =>
+    parseVision(
+      {
+        ...response,
+        output_text: JSON.stringify({
+          players,
+          leaderSlot: null,
+          rosterSize: 1,
+          ...obj,
+        }),
+      },
+      slots,
+      whole,
+      retry,
+    );
+  assert.equal(read({ leaderSlot: 0 }, 150, true)[0].raidLeader, true);
+  assert.equal(read({ leaderSlot: null })[0].raidLeader, false);
+  for (const leaderSlot of [1, -1, "0", false, 0.5])
+    assert.throws(() => read({ leaderSlot }), /GPT_ERROR/);
+  for (const rosterSize of [151, -1, "1", 0.5])
+    assert.throws(() => read({ rosterSize }), /GPT_ERROR/);
+  const second = { ...players[0], slot: 1, visible: "Alfa" };
+  assert.throws(
+    () =>
+      read({ players: [...players, second], rosterSize: 2 }, 1, false, true),
+    /GPT_ERROR/,
+  );
+  assert.equal(read({ rosterSize: 2 })[1].uncertain, true);
+  assert.equal(read({ rosterSize: 2 }, 150, true)[1].visible, "");
+  assert.equal(read({ rosterSize: 1 }, 2)[0].countMismatch, true);
+  assert.equal(
+    read({ rosterSize: 1, players: [second] }, 150, true)[1].countMismatch,
+    true,
+  );
+  assert.deepEqual(parseVision(response, 1), players);
+});
