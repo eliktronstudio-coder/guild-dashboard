@@ -14,8 +14,9 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v4
-      - name: Check recognition service health
+      - name: Read-only verification of XD website and Discord services
         env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SSH_KEY: ${{ secrets.TIMEWEB_SSH_PRIVATE_KEY }}
           KNOWN_HOSTS: "200.165.236.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHI/yS3feBcn44XW5y4JDKep+SmRZlR2VxGcL6Rl8KDf"
         run: |
@@ -26,49 +27,4 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/xd_operations
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/xd_operations ~/.ssh/known_hosts
-          ssh -i ~/.ssh/xd_operations -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes root@200.165.236.194 'set -eu; python3 -' <<'XD_OPS_EOF'
-          import subprocess as sp,json,sys
-          def run(args,stdin='',cwd=None,timeout=300):
-              r=sp.run(args,input=stdin,text=True,capture_output=True,timeout=timeout,cwd=cwd)
-              if r.returncode: 
-                  tag=r.stdout.strip().split('\n')[-1]
-                  import re
-                  print('XD_ACTIVITY_ERROR',tag if re.fullmatch(r'ERR [a-zA-Z_0-9]{1,55}',tag) else 'step-failed',r.returncode)
-                  sys.exit(1)
-              return r.stdout.strip().split('\n')[-1]
-          def webData(code,stdin=''):
-              wd=sp.check_output(['systemctl','show','xd-guild','--property=WorkingDirectory','--value'],text=True).strip()
-              base="""require('@next/env').loadEnvConfig(process.cwd());
-          const input=require("fs").readFileSync(0,'utf8');
-          const env=process.env;
-          if(env.APP_ORIGIN!=='https://xd-guild.ru'||!env.SUPABASE_SECRET_KEY)process.exit(2);
-          async function sq(path,rows){
-          const r=await fetch(env.NEXT_PUBLIC_SUPABASE_URL+'/rest/v1/'+path,{method:rows?'POST':'GET',headers:{apikey:env.SUPABASE_SECRET_KEY,'Content-Type':'application/json',Prefer:'resolution=ignore-duplicates,return=minimal'},body:rows?JSON.stringify(rows):undefined,signal:AbortSignal.timeout(60000)});
-          if(!r.ok)throw Error('site_'+r.status+'_'+((await r.json().catch(()=>({}))).code??'request'));
-          if(!rows)return r.json();
-          }
-          (async()=>{"""
-              return run(['runuser','-u','xd-guild','--','node','-e',base+code+"""})().catch(e=>{console.log('ERR '+e.message);process.exitCode=1})"""],stdin,wd)
-          def worker(code,stdin=''):
-              return run(['bash','-c','set -eu; set -a; . /etc/xd-discord-bot.env; set +a; exec runuser -u xd-discord --preserve-environment -- node --no-warnings --input-type=module -e "$1"','xd',code],stdin,'/var/www/xd-discord-bot/current',900)
-          
-          from pathlib import Path
-          rev='5fae09c6ffe9d9e0ec9f077f8c19ebcee999f8de'
-          def ready():
-              return all(Path(fn).read_text().strip()==rev for fn in ('/var/lib/xd-guild-deploy/deployed','/var/lib/xd-discord-bot/deployed'))
-          
-          for s in ('xd-guild','xd-discord-bot','xd-guild-deploy.timer'):
-              if sp.run(['systemctl','is-active','--quiet',s]).returncode:
-                  print('XD_BOT_RELEASE inactive',s)
-                  sys.exit(1)
-          if not ready():
-              print('XD_BOT_RELEASE not-current')
-              sys.exit(1)
-          print('XD_BOT_RELEASE',rev,'active')
-          
-          check=worker(r"""const u=new URL("/health",process.env.VISION_SERVICE_URL);
-          const r=await fetch(u,{signal:AbortSignal.timeout(70000)});
-          const d=await r.json();
-          console.log(JSON.stringify({endpoint:u.href,status:r.status,caps:d.capabilities}));""")
-          print("XD_ACTIVITY_VISION",check)
-          XD_OPS_EOF
+          ssh -i ~/.ssh/xd_operations -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes root@200.165.236.194 'set -eu; systemctl is-active xd-guild; systemctl is-active xd-discord-bot; systemctl is-active xd-guild-deploy.timer; test "$(cat /var/lib/xd-guild-deploy/deployed)" = "$(cat /var/lib/xd-discord-bot/deployed)"; systemctl show xd-discord-bot --property=NRestarts; echo REFERENCE_UI_SERVICES_VERIFIED_NO_RECOGNITION'
